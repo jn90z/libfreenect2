@@ -1,0 +1,56 @@
+name: Modern build
+on:
+  push:
+    branches: ['modernization/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev libturbojpeg0-dev libglfw3-dev libgl1-mesa-dev ninja-build
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF -DENABLE_OPENCL=OFF -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          & vcpkg install libusb:x64-windows libjpeg-turbo:x64-windows glfw3:x64-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure
+        shell: pwsh
+        run: |
+          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$prefix" -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF -DENABLE_OPENCL=OFF -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
+      - run: cmake --build build --config Release --parallel 2
+      - name: Test
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin;$env:PATH"
+          ctest --test-dir build -C Release --output-on-failure
+      - name: Package portable preview
+        shell: pwsh
+        run: |
+          cmake --install build --config Release --prefix "$PWD/stage"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force portable/licenses | Out-Null
+          Copy-Item stage/bin/* portable/
+          Copy-Item APACHE20,GPL2,CONTRIB portable/licenses/
+          foreach ($port in @('libusb','libjpeg-turbo','glfw3')) {
+            Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/share/$port/copyright" "portable/licenses/$port.txt"
+          }
+          & ./portable/Protonect.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path portable/* -DestinationPath KinectV2-preview-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KinectV2-preview-x64
+          path: KinectV2-preview-x64.zip
+          if-no-files-found: error
