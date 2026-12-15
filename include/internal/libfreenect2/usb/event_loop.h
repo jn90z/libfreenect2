@@ -28,6 +28,7 @@
 #define EVENT_LOOP_H_
 
 #include <libfreenect2/threading.h>
+#include <atomic>
 
 namespace libfreenect2
 {
@@ -44,7 +45,7 @@ public:
 
   void stop();
 private:
-  bool shutdown_;
+  std::atomic<bool> shutdown_;
   libfreenect2::thread *thread_;
   void *usb_context_;
 
