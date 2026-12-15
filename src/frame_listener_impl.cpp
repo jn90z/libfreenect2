@@ -37,6 +37,8 @@ Frame::Frame(size_t width, size_t height, size_t bytes_per_pixel, unsigned char 
   height(height),
   bytes_per_pixel(bytes_per_pixel),
   data(data_),
+  timestamp(0),
+  sequence(0),
   exposure(0.f),
   gain(0.f),
   gamma(0.f),
@@ -116,6 +118,7 @@ bool SyncMultiFrameListener::waitForNewFrame(FrameMap &frame, int milliseconds)
     frame = impl_->next_frame_;
     impl_->next_frame_.clear();
     impl_->ready_frame_types_ = 0;
+    impl_->current_frame_released_ = false;
 
     return true;
   }
