@@ -484,3 +484,15 @@ FOREACH(var ${vars})
     MESSAGE(STATUS "  ${feature}    ${${var}}")
   ENDIF()
 ENDFOREACH()
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(frame_listener_test tests/frame_listener_test.cpp)
+  target_link_libraries(frame_listener_test PRIVATE freenect2 Threads::Threads)
+  add_test(NAME frame_listener COMMAND frame_listener_test)
+  if(WIN32)
+    add_custom_command(TARGET frame_listener_test POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:freenect2> $<TARGET_FILE_DIR:frame_listener_test>
+      VERBATIM)
+  endif()
+endif()
