@@ -78,7 +78,9 @@ SET(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)
 SET(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)
 
 # dependencies
-FIND_PACKAGE(PkgConfig)    # try find PKGConfig as it will be used if found
+IF(NOT WIN32)
+  FIND_PACKAGE(PkgConfig)
+ENDIF()
 FIND_PACKAGE(LibUSB REQUIRED)
 
 # Add includes
@@ -491,8 +493,12 @@ if(BUILD_TESTING)
   target_link_libraries(frame_listener_test PRIVATE freenect2 Threads::Threads)
   add_test(NAME frame_listener COMMAND frame_listener_test)
   if(WIN32)
-    add_custom_command(TARGET frame_listener_test POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:freenect2> $<TARGET_FILE_DIR:frame_listener_test>
-      VERBATIM)
+    foreach(runtime_dll IN LISTS LIBFREENECT2_DLLS)
+      if(EXISTS "${runtime_dll}")
+        add_custom_command(TARGET frame_listener_test POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:frame_listener_test>
+          VERBATIM)
+      endif()
+    endforeach()
   endif()
 endif()
