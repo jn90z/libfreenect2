@@ -44,7 +44,7 @@ FIND_PATH(LibUSB_INCLUDE_DIRS
 SET(LIBUSB_NAME libusb)
 
 FIND_LIBRARY(LibUSB_LIBRARIES
-  NAMES ${LIBUSB_NAME}-1.0
+  NAMES ${LIBUSB_NAME}-1.0 usb-1.0
   PATHS
     "${DEPENDS_DIR}/libusb"
     "${DEPENDS_DIR}/libusbx"
@@ -56,6 +56,8 @@ FIND_LIBRARY(LibUSB_LIBRARIES
     Win32/Debug/dll
     MS64
     MS64/dll
+    lib
+    bin
 )
 
 IF(WIN32)
@@ -72,6 +74,8 @@ FIND_FILE(LibUSB_DLL
     Win32/Debug/dll
     MS64
     MS64/dll
+    lib
+    bin
 )
 ENDIF()
 
