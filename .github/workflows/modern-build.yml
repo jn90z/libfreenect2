@@ -10,7 +10,7 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev libturbojpeg0-dev libglfw3-dev libgl1-mesa-dev ninja-build
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF -DENABLE_OPENCL=OFF -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
       - run: cmake --build build --parallel 2
@@ -18,11 +18,11 @@ jobs:
   windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install dependencies
         shell: pwsh
         run: |
-          & vcpkg install libusb:x64-windows libjpeg-turbo:x64-windows glfw3:x64-windows
+          & vcpkg install libusb:x64-windows 'libjpeg-turbo[turbojpeg]:x64-windows' glfw3:x64-windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Configure
         shell: pwsh
@@ -42,6 +42,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force portable/licenses | Out-Null
           Copy-Item stage/bin/* portable/
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/*.dll" portable/ -Force
           Copy-Item APACHE20,GPL2,CONTRIB portable/licenses/
           foreach ($port in @('libusb','libjpeg-turbo','glfw3')) {
             Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/share/$port/copyright" "portable/licenses/$port.txt"
