@@ -6,7 +6,7 @@
 # GLFW3_INCLUDE_DIRS
 # GLFW3_LIBRARIES
 
-IF(PKG_CONFIG_FOUND)
+IF(PKG_CONFIG_FOUND AND NOT WIN32)
   IF(APPLE)
     # homebrew or macports pkgconfig locations
     SET(ENV{PKG_CONFIG_PATH} "/usr/local/opt/glfw3/lib/pkgconfig:/opt/local/lib/pkgconfig")
@@ -44,7 +44,7 @@ ELSEIF(MSVC12)
 ELSEIF(MSVC14)
   SET(_SUFFIX lib-vc2015)
 ELSEIF(MSVC)
-  SET(_SUFFIX lib-vc2012)
+  SET(_SUFFIX lib-vc2022 lib-vc2019 lib-vc2017 lib-vc2015)
 ENDIF()
 
 FIND_LIBRARY(GLFW3_LIBRARIES
@@ -56,6 +56,7 @@ FIND_LIBRARY(GLFW3_LIBRARIES
   PATH_SUFFIXES
     lib
     ${_SUFFIX}
+    bin
 )
 
 IF(WIN32)
