@@ -30,6 +30,9 @@
 #include <libfreenect2/async_packet_processor.h>
 
 #include <cstring>
+#include <memory>
+#include <libfreenect2/protocol/response.h>
+#include <libfreenect2/logging.h>
 
 namespace libfreenect2
 {
@@ -159,9 +162,15 @@ const float* DumpDepthPacketProcessor::getZTable() { return ztable_; }
 const short* DumpDepthPacketProcessor::getLookupTable() { return lut_; }
 
 void DumpDepthPacketProcessor::loadP0TablesFromCommandResponse(unsigned char* buffer, size_t buffer_length) {
+  if (!buffer || buffer_length < sizeof(protocol::P0TablesResponse))
+  {
+    LOG_ERROR << "invalid P0 table response";
+    return;
+  }
+  std::unique_ptr<unsigned char[]> replacement(new unsigned char[buffer_length]);
+  std::memcpy(replacement.get(), buffer, buffer_length);
   delete[] p0table_;
-  p0table_ = new unsigned char[buffer_length];
-  std::memcpy(p0table_, buffer, buffer_length);
+  p0table_ = replacement.release();
 }
 
 void DumpDepthPacketProcessor::loadXZTables(const float *xtable, const float *ztable) {

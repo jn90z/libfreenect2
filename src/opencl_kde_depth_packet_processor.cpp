@@ -816,15 +816,14 @@ void OpenCLKdeDepthPacketProcessor::setConfiguration(const libfreenect2::DepthPa
 
 void OpenCLKdeDepthPacketProcessor::loadP0TablesFromCommandResponse(unsigned char *buffer, size_t buffer_length)
 {
-  libfreenect2::protocol::P0TablesResponse *p0table = (libfreenect2::protocol::P0TablesResponse *)buffer;
-
-  if(buffer_length < sizeof(libfreenect2::protocol::P0TablesResponse))
+  auto p0table = libfreenect2::protocol::decodeP0Tables(buffer, buffer_length);
+  if (!p0table)
   {
-    LOG_ERROR << "P0Table response too short!";
+    LOG_ERROR << "invalid P0 table response or allocation failure";
     return;
   }
 
-  impl_->fill_trig_table(p0table);
+  impl_->fill_trig_table(p0table.get());
 }
 
 void OpenCLKdeDepthPacketProcessor::loadXZTables(const float *xtable, const float *ztable)

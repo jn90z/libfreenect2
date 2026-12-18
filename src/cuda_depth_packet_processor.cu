@@ -912,7 +912,14 @@ void CudaDepthPacketProcessor::setConfiguration(const DepthPacketProcessor::Conf
 
 void CudaDepthPacketProcessor::loadP0TablesFromCommandResponse(unsigned char *buffer, size_t buffer_length)
 {
-  impl_->fill_trig_table((protocol::P0TablesResponse *)buffer);
+  auto p0table = libfreenect2::protocol::decodeP0Tables(buffer, buffer_length);
+  if (!p0table)
+  {
+    LOG_ERROR << "invalid P0 table response or allocation failure";
+    return;
+  }
+
+  impl_->fill_trig_table(p0table.get());
   cudaMemcpy(impl_->d_p0table, impl_->h_p0table, impl_->d_p0table_size, cudaMemcpyHostToDevice);
 }
 

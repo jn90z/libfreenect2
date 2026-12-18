@@ -28,6 +28,7 @@
 #define COMMAND_TRANSACTION_H_
 
 #include <vector>
+#include <mutex>
 #include <libusb.h>
 #include <libfreenect2/protocol/command.h>
 
@@ -44,20 +45,24 @@ public:
 
   typedef std::vector<unsigned char> Result;
 
-  CommandTransaction(libusb_device_handle *handle, int inbound_endpoint, int outbound_endpoint);
+  // Transport injection permits hardware-independent transaction regression tests.
+  using BulkTransfer = decltype(&libusb_bulk_transfer);
+  CommandTransaction(libusb_device_handle *handle, int inbound_endpoint, int outbound_endpoint,
+                     BulkTransfer transfer = &libusb_bulk_transfer);
   ~CommandTransaction();
 
   bool execute(const CommandBase& command, Result& result);
 private:
   libusb_device_handle *handle_;
+  BulkTransfer bulk_transfer_;
   int inbound_endpoint_, outbound_endpoint_, timeout_;
+  std::mutex transaction_mutex_;
   Result response_complete_result_;
 
   bool send(const CommandBase& command);
 
   bool receive(Result& result, uint32_t min_length);
 
-  bool isResponseCompleteResult(Result& result, uint32_t sequence);
 };
 
 } /* namespace protocol */

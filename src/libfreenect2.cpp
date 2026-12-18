@@ -32,6 +32,7 @@
 #include <libusb.h>
 #include <limits>
 #include <charconv>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -231,7 +232,7 @@ private:
 
   UsbControl usb_control_;
   CommandTransaction command_tx_;
-  int command_seq_;
+  std::atomic<uint32_t> command_seq_;
 
   const PacketPipeline *pipeline_;
   std::string serial_, firmware_;
@@ -252,7 +253,7 @@ public:
   virtual void setIrCameraParams(const Freenect2Device::IrCameraParams &params);
   virtual void setConfiguration(const Freenect2Device::Config &config);
 
-  int nextCommandSeq();
+  uint32_t nextCommandSeq();
 
   bool open();
 
@@ -668,9 +669,9 @@ Freenect2DeviceImpl::~Freenect2DeviceImpl()
   delete pipeline_;
 }
 
-int Freenect2DeviceImpl::nextCommandSeq()
+uint32_t Freenect2DeviceImpl::nextCommandSeq()
 {
-  return command_seq_++;
+  return command_seq_.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool Freenect2DeviceImpl::isSameUsbDevice(libusb_device* other)
@@ -796,14 +797,16 @@ void Freenect2DeviceImpl::setColorSetting(ColorSettingCommandType cmd, float val
 uint32_t Freenect2DeviceImpl::getColorSetting(ColorSettingCommandType cmd)
 {
   CommandTransaction::Result result;
-  command_tx_.execute(ColorSettingCommand(cmd), result);
-  if (result.size() < sizeof(ColorSettingResponse))
+  if (!command_tx_.execute(ColorSettingCommand(cmd), result) ||
+      result.size() < sizeof(ColorSettingResponse))
   {
     LOG_WARNING << "failed to get color setting, response size " << result.size() << " too small, expected " << sizeof(ColorSettingResponse);
     return 0u;
   }
-  ColorSettingResponse const* data = reinterpret_cast<ColorSettingResponse const*>(&result[0]);
-  return data->Data;
+  ColorSettingResponse data{};
+  if (!copyResponse(result.data(), result.size(), data))
+    return 0u;
+  return data.Data;
 }
 
 float Freenect2DeviceImpl::getColorSettingFloat(ColorSettingCommandType cmd)
@@ -931,14 +934,26 @@ bool Freenect2DeviceImpl::startStreams(bool enable_rgb, bool enable_depth)
   }
 
   if (!command_tx_.execute(ReadDepthCameraParametersCommand(nextCommandSeq()), result)) return false;
-  setIrCameraParams(DepthCameraParamsResponse(result).toIrCameraParams());
+  const auto ir_params = DepthCameraParamsResponse(result).toIrCameraParams();
+  if (!validIrCalibration(ir_params))
+  {
+    LOG_ERROR << "invalid infrared camera calibration";
+    return false;
+  }
+  setIrCameraParams(ir_params);
 
   if (!command_tx_.execute(ReadP0TablesCommand(nextCommandSeq()), result)) return false;
   if(pipeline_->getDepthPacketProcessor() != 0)
-    pipeline_->getDepthPacketProcessor()->loadP0TablesFromCommandResponse(&result[0], result.size());
+    pipeline_->getDepthPacketProcessor()->loadP0TablesFromCommandResponse(result.data(), result.size());
 
   if (!command_tx_.execute(ReadRgbCameraParametersCommand(nextCommandSeq()), result)) return false;
-  setColorCameraParams(RgbCameraParamsResponse(result).toColorCameraParams());
+  const auto color_params = RgbCameraParamsResponse(result).toColorCameraParams();
+  if (!validColorCalibration(color_params))
+  {
+    LOG_ERROR << "invalid color camera calibration";
+    return false;
+  }
+  setColorCameraParams(color_params);
 
   if (!command_tx_.execute(SetModeEnabledWith0x00640064Command(nextCommandSeq()), result)) return false;
   if (!command_tx_.execute(SetModeDisabledCommand(nextCommandSeq()), result)) return false;

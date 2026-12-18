@@ -30,6 +30,7 @@
 #include <libfreenect2/logging.h>
 
 #include <stdint.h>
+#include <limits>
 
 #define WRITE_LIBUSB_ERROR(__RESULT) libusb_error_name(__RESULT) << " " << libusb_strerror((libusb_error)__RESULT)
 
@@ -37,8 +38,10 @@ namespace libfreenect2
 {
 namespace protocol
 {
-CommandTransaction::CommandTransaction(libusb_device_handle *handle, int inbound_endpoint, int outbound_endpoint) :
+CommandTransaction::CommandTransaction(libusb_device_handle *handle, int inbound_endpoint, int outbound_endpoint,
+    BulkTransfer transfer) :
   handle_(handle),
+  bulk_transfer_(transfer),
   inbound_endpoint_(inbound_endpoint),
   outbound_endpoint_(outbound_endpoint),
   timeout_(1000)
@@ -49,41 +52,50 @@ CommandTransaction::~CommandTransaction() {}
 
 bool CommandTransaction::execute(const CommandBase& command, Result& result)
 {
-  result.resize(command.maxResponseLength());
-  response_complete_result_.resize(ResponseCompleteLength);
-
-  // send command
-  if (!send(command))
+  std::lock_guard<std::mutex> lock(transaction_mutex_);
+  result.clear();
+  const auto fail = [&result] { result.clear(); return false; };
+  const auto max_length = command.maxResponseLength();
+  if (!handle_ || !bulk_transfer_ || !command.data() || command.size() == 0 ||
+      command.size() > static_cast<uint32_t>((std::numeric_limits<int>::max)()) ||
+      max_length > static_cast<uint32_t>((std::numeric_limits<int>::max)()) ||
+      command.minResponseLength() > max_length)
+  {
+    LOG_ERROR << "invalid command dimensions or device handle";
     return false;
+  }
 
-  // receive response data
-  if(command.maxResponseLength() > 0)
+  result.resize(max_length);
+  response_complete_result_.resize(ResponseCompleteLength);
+  if (!send(command))
+    return fail();
+
+  if (max_length > 0)
   {
     if (!receive(result, command.minResponseLength()))
-      return false;
-    if (isResponseCompleteResult(result, command.sequence()))
+      return fail();
+    // Even a completion for the wrong sequence is not response payload.
+    if (classifyCompletion(result, command.sequence()) != CompletionStatus::NotCompletion)
     {
       LOG_ERROR << "received premature response complete!";
-      return false;
+      return fail();
     }
   }
 
-  // receive response complete
   if (!receive(response_complete_result_, ResponseCompleteLength))
-    return false;
-  if (!isResponseCompleteResult(response_complete_result_, command.sequence()))
+    return fail();
+  if (classifyCompletion(response_complete_result_, command.sequence()) != CompletionStatus::Matched)
   {
-    LOG_ERROR << "missing response complete!";
-    return false;
+    LOG_ERROR << "missing or mismatched response complete for sequence " << command.sequence();
+    return fail();
   }
-
   return true;
 }
 
 bool CommandTransaction::send(const CommandBase& command)
 {
   int transferred_bytes = 0;
-  int r = libusb_bulk_transfer(handle_, outbound_endpoint_, const_cast<uint8_t *>(command.data()), command.size(), &transferred_bytes, timeout_);
+  int r = bulk_transfer_(handle_, outbound_endpoint_, const_cast<uint8_t *>(command.data()), static_cast<int>(command.size()), &transferred_bytes, timeout_);
 
   if(r != LIBUSB_SUCCESS)
   {
@@ -103,44 +115,23 @@ bool CommandTransaction::send(const CommandBase& command)
 bool CommandTransaction::receive(CommandTransaction::Result& result, uint32_t min_length)
 {
   int length = 0;
-
-  int r = libusb_bulk_transfer(handle_, inbound_endpoint_, &result[0], result.size(), &length, timeout_);
-  result.resize(length);
-
-  if(r != LIBUSB_SUCCESS)
+  const size_t capacity = result.size();
+  const int r = bulk_transfer_(handle_, inbound_endpoint_, result.data(),
+      static_cast<int>(capacity), &length, timeout_);
+  if (r != LIBUSB_SUCCESS)
   {
     LOG_ERROR << "bulk transfer failed: " << WRITE_LIBUSB_ERROR(r);
     return false;
   }
-
-  if ((uint32_t)length < min_length)
+  if (length < 0 || static_cast<size_t>(length) > capacity ||
+      static_cast<uint32_t>(length) < min_length)
   {
-    LOG_ERROR << "bulk transfer too short! expected at least: " << min_length << " got : " << length;
+    LOG_ERROR << "invalid bulk response length: " << length;
     return false;
   }
-
+  result.resize(static_cast<size_t>(length));
   return true;
 }
-
-bool CommandTransaction::isResponseCompleteResult(CommandTransaction::Result& result, uint32_t sequence)
-{
-  if(result.size() == ResponseCompleteLength)
-  {
-    uint32_t *data = reinterpret_cast<uint32_t *>(&result[0]);
-
-    if(data[0] == ResponseCompleteMagic)
-    {
-      if(data[1] != sequence)
-      {
-        LOG_ERROR << "response complete with wrong sequence number! expected: " << sequence << " got: " << data[1];
-      }
-      return true;
-    }
-  }
-
-  return false;
-}
-
 
 } /* namespace protocol */
 } /* namespace libfreenect2 */

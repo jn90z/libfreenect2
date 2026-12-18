@@ -32,6 +32,12 @@
 #include <iomanip>
 #include <stdint.h>
 #include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <type_traits>
+#include <cmath>
 #include <libfreenect2/config.h>
 #include <libfreenect2/libfreenect2.hpp>
 
@@ -40,6 +46,38 @@ namespace libfreenect2
 namespace protocol
 {
 
+// The device protocol uses little-endian 32-bit words.
+inline uint32_t readUint32LE(const unsigned char *bytes)
+{
+  return uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) |
+         (uint32_t(bytes[2]) << 16) | (uint32_t(bytes[3]) << 24);
+}
+
+enum class CompletionStatus { NotCompletion, WrongSequence, Matched };
+constexpr size_t completion_length = 16;
+constexpr uint32_t completion_magic = 0x0A6FE000;
+
+inline CompletionStatus classifyCompletion(const std::vector<unsigned char> &data,
+                                           uint32_t sequence)
+{
+  if (data.size() != completion_length || readUint32LE(data.data()) != completion_magic)
+    return CompletionStatus::NotCompletion;
+  return readUint32LE(data.data() + 4) == sequence
+      ? CompletionStatus::Matched : CompletionStatus::WrongSequence;
+}
+
+// Copy complete, trivially copyable reply records into actual C++ objects.
+// The camera's float/table layout remains the existing little-endian format.
+template<class T>
+inline bool copyResponse(const unsigned char *data, size_t size, T &out)
+{
+  static_assert(std::is_trivially_copyable<T>::value, "wire response must be trivially copyable");
+  if (!data || size < sizeof(T))
+    return false;
+  std::memcpy(&out, data, sizeof(T));
+  return true;
+}
+
 class SerialNumberResponse
 {
 private:
@@ -47,18 +85,13 @@ private:
 public:
   SerialNumberResponse(const std::vector<unsigned char> &data)
   {
-    int length = data.size();
-    char *c = new char[length / 2 + 1]();
-
-    for(int i = 0, j = 0; i < length; i += 2, ++j)
+    // Consume only complete UTF-16 code units. Sensor serials are ASCII.
+    for (size_t i = 0; i + 1 < data.size(); i += 2)
     {
-      c[j] = (char)data[i];
-      if(c[j] == 0) break;
+      if (data[i] == 0)
+        break;
+      serial_.push_back(static_cast<char>(data[i]));
     }
-
-    serial_.assign(c);
-
-    delete[] c;
   }
 
   std::string toString()
@@ -89,19 +122,21 @@ private:
 public:
   FirmwareVersionResponse(const std::vector<unsigned char> &data)
   {
-    int length = data.size();
-    int n = length / sizeof(FWSubsystemVersion);
-    const FWSubsystemVersion *sv = reinterpret_cast<const FWSubsystemVersion *>(&data[0]);
-
-    for(int i = 0; i < 7 && i < n; ++i)
+    const size_t n = (std::min)(size_t(7), data.size() / sizeof(FWSubsystemVersion));
+    for (size_t i = 0; i < n; ++i)
     {
-      versions_.push_back(sv[i]);
+      const unsigned char *p = data.data() + i * sizeof(FWSubsystemVersion);
+      FWSubsystemVersion version;
+      version.maj_min = readUint32LE(p);
+      version.revision = readUint32LE(p + 4);
+      version.build = readUint32LE(p + 8);
+      version.reserved0 = readUint32LE(p + 12);
+      versions_.push_back(version);
     }
   }
 
   std::string toString()
   {
-    FWSubsystemVersion max;
     std::stringstream version_string;
     // the main blob's index
     size_t i = 3;
@@ -122,7 +157,7 @@ private:
 public:
   Status0x090000Response(const std::vector<unsigned char> &data)
   {
-    status_ = *reinterpret_cast<const uint32_t *>(&data[0]);
+    status_ = data.size() >= sizeof(uint32_t) ? readUint32LE(data.data()) : 0u;
   }
 
   uint32_t toNumber()
@@ -216,7 +251,10 @@ LIBFREENECT2_PACK(struct RgbCameraParamsResponse
 
   RgbCameraParamsResponse(const std::vector<unsigned char> &data)
   {
-    *this = *reinterpret_cast<const RgbCameraParamsResponse *>(&data[0]);
+    // A short reply is never partially decoded. CommandTransaction checks
+    // minimum lengths before callers use the camera parameters.
+    if (!copyResponse(data.data(), data.size(), *this))
+      std::memset(this, 0, sizeof(*this));
   }
 
   Freenect2Device::ColorCameraParams toColorCameraParams()
@@ -277,7 +315,10 @@ LIBFREENECT2_PACK(struct DepthCameraParamsResponse
 
   DepthCameraParamsResponse(const std::vector<unsigned char> &data)
   {
-    *this = *reinterpret_cast<const DepthCameraParamsResponse *>(&data[0]);
+    // A short reply is never partially decoded. CommandTransaction checks
+    // minimum lengths before callers use the camera parameters.
+    if (!copyResponse(data.data(), data.size(), *this))
+      std::memset(this, 0, sizeof(*this));
   }
 
   Freenect2Device::IrCameraParams toIrCameraParams()
@@ -296,8 +337,30 @@ LIBFREENECT2_PACK(struct DepthCameraParamsResponse
   }
 });
 
+// Reject malformed calibration before it is used to construct lookup tables.
+inline bool validIrCalibration(const Freenect2Device::IrCameraParams &p)
+{
+  const float values[] = {p.fx, p.fy, p.cx, p.cy, p.k1, p.k2, p.k3, p.p1, p.p2};
+  for (float value : values)
+    if (!std::isfinite(value))
+      return false;
+  return p.fx > 0.0f && p.fy > 0.0f;
+}
+
+inline bool validColorCalibration(const Freenect2Device::ColorCameraParams &p)
+{
+  const float values[] = {p.fx, p.fy, p.cx, p.cy, p.shift_d, p.shift_m,
+      p.mx_x3y0, p.mx_x0y3, p.mx_x2y1, p.mx_x1y2, p.mx_x2y0, p.mx_x0y2, p.mx_x1y1, p.mx_x1y0, p.mx_x0y1, p.mx_x0y0,
+      p.my_x3y0, p.my_x0y3, p.my_x2y1, p.my_x1y2, p.my_x2y0, p.my_x0y2, p.my_x1y1, p.my_x1y0, p.my_x0y1, p.my_x0y0};
+  for (float value : values)
+    if (!std::isfinite(value))
+      return false;
+  return p.fx > 0.0f && p.fy > 0.0f && p.shift_d != 0.0f;
+}
+
 // "P0" coefficient tables, input to the deconvolution code
-LIBFREENECT2_PACK(struct P0TablesResponse
+// Natural alignment matches the wire layout; verify it below.
+struct P0TablesResponse
 {
   uint32_t headersize;
   uint32_t unknown1;
@@ -320,8 +383,23 @@ LIBFREENECT2_PACK(struct P0TablesResponse
   uint16_t p0table2[512*424]; // row[0] == row[511] == 0x42e8
   uint16_t unknownC;
 
-  uint8_t  unknownD[];
-});
+  // Additional trailing bytes on the wire are intentionally ignored here.
+};
+static_assert(offsetof(P0TablesResponse, p0table0) == 34, "P0 table 0 wire offset");
+static_assert(offsetof(P0TablesResponse, p0table1) == 38 + 512 * 424 * 2, "P0 table 1 wire offset");
+static_assert(offsetof(P0TablesResponse, p0table2) == 42 + 2 * 512 * 424 * 2, "P0 table 2 wire offset");
+static_assert(sizeof(P0TablesResponse) == 44 + 3 * 512 * 424 * 2, "P0 response wire size");
+
+inline std::unique_ptr<P0TablesResponse> decodeP0Tables(const unsigned char *data, size_t length)
+{
+  if (!data || length < sizeof(P0TablesResponse))
+    return nullptr;
+  // Heap storage avoids placing a 1.3 MB structure on the Windows stack.
+  std::unique_ptr<P0TablesResponse> out(new (std::nothrow) P0TablesResponse);
+  if (out)
+    copyResponse(data, length, *out);
+  return out;
+}
 
 // RGB camera settings reply for a single setting change.
 // Equivalent of NUISENSOR_RGB_CHANGE_STREAM_SETTING_REPLY in NuiSensorLib.h

@@ -516,6 +516,13 @@ if(BUILD_TESTING)
     target_link_libraries(packet_parser_test PRIVATE ${GLFW3_LIBRARIES} OpenGL::GL)
   endif()
   add_test(NAME packet_parser COMMAND packet_parser_test)
+  add_executable(protocol_test tests/protocol_test.cpp src/command_transaction.cpp src/logging.cpp)
+  target_compile_definitions(protocol_test PRIVATE LIBFREENECT2_STATIC_DEFINE)
+  target_link_libraries(protocol_test PRIVATE ${LibUSB_LIBRARIES} Threads::Threads)
+  if(LIBFREENECT2_WITH_OPENGL_SUPPORT)
+    target_link_libraries(protocol_test PRIVATE ${GLFW3_LIBRARIES} OpenGL::GL)
+  endif()
+  add_test(NAME protocol COMMAND protocol_test)
   set_tests_properties(packet_parser PROPERTIES TIMEOUT 20)
   if(TARGET Protonect)
     add_test(NAME protonect_arguments COMMAND ${CMAKE_COMMAND}
@@ -532,6 +539,9 @@ if(BUILD_TESTING)
           VERBATIM)
         add_custom_command(TARGET iso_packets_test POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:iso_packets_test>
+          VERBATIM)
+        add_custom_command(TARGET protocol_test POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:protocol_test>
           VERBATIM)
         add_custom_command(TARGET packet_parser_test POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:packet_parser_test>
