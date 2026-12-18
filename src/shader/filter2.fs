@@ -34,6 +34,7 @@ struct Parameters
 
 uniform sampler2DRect DepthAndIrSum;
 uniform usampler2DRect MaxEdgeTest;
+uniform bool UseBilateralMask;
 
 uniform Parameters Params;
 
@@ -54,7 +55,7 @@ void applyEdgeAwareFilter(ivec2 uv)
     }
     else
     {
-      bool max_edge_test_ok = texelFetch(MaxEdgeTest, uv).x > 0u;
+      bool max_edge_test_ok = !UseBilateralMask || texelFetch(MaxEdgeTest, uv).x > 0u;
       
       float ir_sum_acc = v.y, squared_ir_sum_acc = v.y * v.y, min_depth = v.x, max_depth = v.x;
 

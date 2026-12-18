@@ -797,6 +797,7 @@ public:
       filter2.setUniform("DepthAndIrSum", 0);
       filter1_max_edge_test.bindToUnit(GL_TEXTURE1);
       filter2.setUniform("MaxEdgeTest", 1);
+      filter2.setUniform("UseBilateralMask", static_cast<GLint>(config.EnableBilateralFilter));
 
       gl()->glBindVertexArray(square_vao);
       glDrawArrays(GL_TRIANGLES, 0, 6);

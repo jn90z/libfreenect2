@@ -538,12 +538,14 @@ public:
     CHECK_CL_RETURN(kernel_processPixelStage2.setArg(3, buf_z_table));
     CHECK_CL_RETURN(kernel_processPixelStage2.setArg(4, buf_depth));
     CHECK_CL_RETURN(kernel_processPixelStage2.setArg(5, buf_ir_sum));
+    CHECK_CL_RETURN(kernel_processPixelStage2.setArg(6, static_cast<cl_int>(!config.EnableEdgeAwareFilter)));
 
     CHECK_CL_PARAM(kernel_filterPixelStage2 = cl::Kernel(program, "filterPixelStage2", &err));
     CHECK_CL_RETURN(kernel_filterPixelStage2.setArg(0, buf_depth));
     CHECK_CL_RETURN(kernel_filterPixelStage2.setArg(1, buf_ir_sum));
     CHECK_CL_RETURN(kernel_filterPixelStage2.setArg(2, buf_edge_test));
     CHECK_CL_RETURN(kernel_filterPixelStage2.setArg(3, buf_filtered));
+    CHECK_CL_RETURN(kernel_filterPixelStage2.setArg(4, static_cast<cl_int>(config.EnableBilateralFilter)));
 
     programInitialized = true;
     return true;

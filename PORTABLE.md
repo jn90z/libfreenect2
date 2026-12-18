@@ -43,4 +43,6 @@ This is a development preview: CI verifies compilation, hardware-independent tes
 
 Source, driver documentation and issue reporting: https://github.com/jn90z/libfreenect2/tree/modernization/portable-kinect-v2
 
+Depth-filter settings now have consistent range enforcement across the standard CPU, OpenGL, OpenCL and CUDA paths. The KDE algorithms retain their distinct confidence filtering. GPU hardware validation remains pending.
+
 Driver stream recovery also discards incomplete packet assembly after USB transfer errors or when a stream stops. The packet allocator retries transient failures rather than leaving the camera stream permanently stalled. Actual disconnect/reconnect behavior still requires testing on physical Kinect v2 hardware.

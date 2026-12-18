@@ -301,7 +301,7 @@ void filterPixelStage1(const float4* __restrict__ a, const float4* __restrict__ 
  ******************************************************************************/
 static __global__
 void processPixelStage2(const float4* __restrict__ a_in, const float4* __restrict__ b_in, const float* __restrict__ x_table, const float* __restrict__ z_table,
-                               float *depth, float *ir_sums)
+                               float *depth, float *ir_sums, bool clip_range)
 {
   const uint i = get_global_id(0);
   float3 a = make_float3(a_in[i]);
@@ -402,7 +402,8 @@ void processPixelStage2(const float4* __restrict__ a_in, const float4* __restric
   depth_fit = depth_fit < 0.0f ? 0.0f : depth_fit;
 
   float d = cond1 ? depth_fit : depth_linear; // r1.y -> later r2.z
-  depth[i] = d;
+  // Preserve raw neighbors for the edge pass, otherwise enforce range here.
+  depth[i] = !clip_range || (d >= MIN_DEPTH && d <= MAX_DEPTH) ? d : 0.0f;
   ir_sums[i] = ir_sum;
 }
 
@@ -410,7 +411,7 @@ void processPixelStage2(const float4* __restrict__ a_in, const float4* __restric
  * Filter pixel stage 2
  ******************************************************************************/
 static __global__
-void filterPixelStage2(const float* __restrict__ depth, const float* __restrict__ ir_sums, const uchar* __restrict__ max_edge_test, float *filtered)
+void filterPixelStage2(const float* __restrict__ depth, const float* __restrict__ ir_sums, const uchar* __restrict__ max_edge_test, float *filtered, bool use_bilateral_mask)
 {
   const uint i = get_global_id(0);
 
@@ -419,7 +420,7 @@ void filterPixelStage2(const float* __restrict__ depth, const float* __restrict_
 
   const float raw_depth = depth[i];
   const float ir_sum = ir_sums[i];
-  const uchar edge_test = max_edge_test[i];
+  const uchar edge_test = use_bilateral_mask ? max_edge_test[i] : 1;
 
   if(raw_depth >= MIN_DEPTH && raw_depth <= MAX_DEPTH)
   {
@@ -850,10 +851,10 @@ public:
     processPixelStage2<<<grid_size, block_size>>>(
       config.EnableBilateralFilter ? d_a_filtered : d_a,
       config.EnableBilateralFilter ? d_b_filtered : d_b,
-      d_xtable, d_ztable, d_depth, d_ir_sum);
+      d_xtable, d_ztable, d_depth, d_ir_sum, !config.EnableEdgeAwareFilter);
 
     if (config.EnableEdgeAwareFilter) {
-      filterPixelStage2<<<grid_size, block_size>>>(d_depth, d_ir_sum, d_edge_test, d_filtered);
+      filterPixelStage2<<<grid_size, block_size>>>(d_depth, d_ir_sum, d_edge_test, d_filtered, config.EnableBilateralFilter);
     }
 
     cudaMemcpyAsync(depth_frame->data, config.EnableEdgeAwareFilter ? d_filtered : d_depth, depth_frame_size, cudaMemcpyDeviceToHost);

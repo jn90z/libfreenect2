@@ -176,7 +176,7 @@ void kernel filterPixelStage1(global const float3 *a, global const float3 *b, gl
  * Process pixel stage 2
  ******************************************************************************/
 void kernel processPixelStage2(global const float3 *a_in, global const float3 *b_in, global const float *x_table, global const float *z_table,
-                               global float *depth, global float *ir_sums)
+                               global float *depth, global float *ir_sums, int clip_range)
 {
   const uint i = get_global_id(0);
   float3 a = a_in[i];
@@ -277,14 +277,15 @@ void kernel processPixelStage2(global const float3 *a_in, global const float3 *b
   depth_fit = depth_fit < 0.0f ? 0.0f : depth_fit;
 
   float d = cond1 ? depth_fit : depth_linear; // r1.y -> later r2.z
-  depth[i] = d;
+  // Preserve raw neighbors for the edge pass, otherwise enforce range here.
+  depth[i] = !clip_range || (d >= MIN_DEPTH && d <= MAX_DEPTH) ? d : 0.0f;
   ir_sums[i] = ir_sum;
 }
 
 /*******************************************************************************
  * Filter pixel stage 2
  ******************************************************************************/
-void kernel filterPixelStage2(global const float *depth, global const float *ir_sums, global const uchar *max_edge_test, global float *filtered)
+void kernel filterPixelStage2(global const float *depth, global const float *ir_sums, global const uchar *max_edge_test, global float *filtered, int use_bilateral_mask)
 {
   const uint i = get_global_id(0);
 
@@ -293,7 +294,7 @@ void kernel filterPixelStage2(global const float *depth, global const float *ir_
 
   const float raw_depth = depth[i];
   const float ir_sum = ir_sums[i];
-  const uchar edge_test = max_edge_test[i];
+  const uchar edge_test = use_bilateral_mask ? max_edge_test[i] : (uchar)1;
 
   if(raw_depth >= MIN_DEPTH && raw_depth <= MAX_DEPTH)
   {

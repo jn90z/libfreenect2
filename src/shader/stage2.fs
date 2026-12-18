@@ -149,7 +149,10 @@ void main(void)
   depth_fit = depth_fit < 0.0 ? 0.0 : depth_fit;
   
   Depth = cond1 ? depth_fit : depth_linear; // r1.y -> later r2.z
+  // Keep the unclipped depth for neighborhood filtering, but the direct
+  // depth output must honor the configured bounds even without that pass.
   DepthAndIrSum = vec2(Depth, ir_sum);
+  Depth = (Depth >= Params.min_depth && Depth <= Params.max_depth) ? Depth : 0.0;
   
   Debug = vec4(vec3(Depth / Params.max_depth), 1.0);
 }

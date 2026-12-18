@@ -596,9 +596,9 @@ void filter_kde(const float4 *phase_conf_vec, const float* gauss_filt_array, con
 
   float d = cond1 ? depth_fit : depth_linear; // r1.y -> later r2.z
 
-  max_val = d < MIN_DEPTH || d > MAX_DEPTH ? 0.0f: max_val;
 
-  depth[i] = max_val >= KDE_THRESHOLD ? d: 0.0f;
+
+  depth[i] = (d >= MIN_DEPTH && d <= MAX_DEPTH && max_val >= KDE_THRESHOLD) ? d : 0.0f;
 }
 
 
@@ -873,10 +873,9 @@ void filter_kde3(const float *phase_1, const float *phase_2, const float *phase_
 
   float d = cond1 ? depth_fit : depth_linear; // r1.y -> later r2.z
 
-  max_val = depth_linear < MIN_DEPTH || depth_linear > MAX_DEPTH ? 0.0f: max_val;
-
+  // Apply range limits to the final corrected depth, not the linear estimate.
   //set to zero if confidence is low
-  depth[i] = max_val >= KDE_THRESHOLD ? d: 0.0f;
+  depth[i] = (d >= MIN_DEPTH && d <= MAX_DEPTH && max_val >= KDE_THRESHOLD) ? d : 0.0f;
 }
 
 

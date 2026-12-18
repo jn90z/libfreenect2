@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev libturbojpeg0-dev libglfw3-dev libgl1-mesa-dev libzstd-dev ninja-build
+      - run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev libturbojpeg0-dev libglfw3-dev libgl1-mesa-dev libzstd-dev ninja-build xvfb xauth
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF -DENABLE_OPENCL=OFF -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
