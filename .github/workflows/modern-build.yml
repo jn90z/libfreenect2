@@ -45,6 +45,7 @@ jobs:
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/*.dll" portable/ -Force
           Copy-Item APACHE20,GPL2,CONTRIB,CREDITS.md portable/licenses/
           Copy-Item PORTABLE.md portable/README.md
+          Copy-Item scripts/Verify-Portable.ps1 portable/
           foreach ($dll in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
             if (!(Test-Path "portable/$dll")) { throw "Missing app-local runtime: $dll" }
           }
@@ -82,15 +83,49 @@ jobs:
             files = $files
           } | ConvertTo-Json -Depth 5 | Set-Content portable/PACKAGE-MANIFEST.json -Encoding utf8
           Write-Host "Portable payload bytes (before manifest): $(($files | Measure-Object -Property bytes -Sum).Sum)"
-          # Smoke-test against the extracted directory without build/vcpkg paths.
-          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          & ./portable/Protonect.exe --list-pipelines
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & ./portable/Protonect.exe --help
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $viewer = Start-Process -FilePath "$PWD/portable/KinectV2Viewer.exe" -ArgumentList '--self-test' -Wait -PassThru
-          if ($viewer.ExitCode -ne 0) { throw "KinectV2Viewer smoke test failed: $($viewer.ExitCode)" }
           Compress-Archive -Path portable/* -DestinationPath KinectV2-preview-x64.zip
+      - name: Verify extracted ZIP and smoke-test
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath KinectV2-preview-x64.zip -DestinationPath verified-portable
+          $root = (Resolve-Path verified-portable).Path
+          $verify = "$root/Verify-Portable.ps1"
+          & $verify -PackageRoot $root
+          # Exercise failure paths against the actual extracted archive.
+          function Assert-Rejected([string]$expected) {
+            try { & $verify -PackageRoot $root }
+            catch {
+              if ($_.Exception.Message -notlike "$expected*") { throw }
+              Write-Host "Correctly rejected: $($_.Exception.Message)"
+              return
+            }
+            throw "Verifier incorrectly accepted package: $expected"
+          }
+          $readme = "$root/README.md"
+          # Modify one byte without changing size, so this tests SHA-256 itself.
+          $bytes = [IO.File]::ReadAllBytes($readme)
+          $bytes[0] = $bytes[0] -bxor 1
+          [IO.File]::WriteAllBytes($readme, $bytes)
+          Assert-Rejected 'SHA-256 mismatch: README.md'
+          Copy-Item portable/README.md $readme -Force
+          New-Item -ItemType File "$root/unlisted.txt" | Out-Null
+          Assert-Rejected 'Unexpected file: unlisted.txt'
+          Remove-Item "$root/unlisted.txt"
+          Remove-Item "$root/dependency-versions.txt"
+          Assert-Rejected 'Missing file: dependency-versions.txt'
+          Copy-Item portable/dependency-versions.txt "$root/dependency-versions.txt"
+          & $verify -PackageRoot $root
+          # Launch exactly the files extracted from the published ZIP.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Push-Location $root
+          try {
+            & ./Protonect.exe --list-pipelines
+            if ($LASTEXITCODE -ne 0) { throw 'Pipeline enumeration failed' }
+            & ./Protonect.exe --help
+            if ($LASTEXITCODE -ne 0) { throw 'Protonect help failed' }
+            $viewer = Start-Process -FilePath "$root/KinectV2Viewer.exe" -ArgumentList '--self-test' -WorkingDirectory $root -Wait -PassThru
+            if ($viewer.ExitCode -ne 0) { throw "KinectV2Viewer smoke test failed: $($viewer.ExitCode)" }
+          } finally { Pop-Location }
       - uses: actions/upload-artifact@v4
         with:
           name: KinectV2-preview-x64

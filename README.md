@@ -6,7 +6,7 @@ Modern C++ driver and native Windows application for the Microsoft Kinect v2 (Xb
 **Branch:** `modernization/portable-kinect-v2`  
 **Status:** Development preview. Windows and Linux CI pass at the last verified baseline; physical sensor and clean Windows system validation are still pending.
 
-[Builds and downloads](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml) · [Portable guide](PORTABLE.md) · [Report an issue](https://github.com/jn90z/libfreenect2/issues) · [Credits](CREDITS.md)
+[Builds and downloads](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml) · [Portable guide](PORTABLE.md) · [Report an issue](https://github.com/jn90z/libfreenect2/issues) · [Credits](CREDITS.md) · [Release checklist](doc/release-checklist.md)
 
 ## Download and run (Windows x64)
 
@@ -82,7 +82,7 @@ A verified example is [build 50227772876 (baf9915)](https://github.com/jn90z/lib
 | Inner portable ZIP | 1,560,131 |
 | Entire extracted package | 4,192,041 |
 
-Sizes vary by build configuration and dependency versions. Future packages include `PACKAGE-MANIFEST.json` with per-file size and SHA-256, and `dependency-versions.txt` with vcpkg version information. The manifest lists the package files excluding itself.
+Sizes vary by build configuration and dependency versions. Portable packages include `PACKAGE-MANIFEST.json` with per-file size and SHA-256, and `dependency-versions.txt` with vcpkg version information. The manifest lists the package files excluding itself. New packages also include `Verify-Portable.ps1`: run it in PowerShell from the freshly extracted folder before first launch to check file inventory, sizes and SHA-256 hashes. This detects missing or modified files but is not a digital signature.
 
 ## Hardware and driver setup
 
@@ -172,7 +172,7 @@ The pipeline list indicates compiled support, not GPU readiness. Explicitly sele
 - Install dependencies with vcpkg (Windows) or apt (Linux).
 - Configure modern CMake, compile and run hardware-independent regression tests.
 - Install the Windows build into a staging directory, collect runtime and dependency libraries and notices.
-- Run executable smoke tests with the vcpkg/build paths removed.
+- Extract the exact ZIP, verify inventory and SHA-256 hashes, exercise corruption/missing-file rejection, and run executable smoke tests from the extracted folder with vcpkg/build paths removed.
 - Publish a compressed portable artifact with a manifest and dependency inventory.
 
 The build runner already has Windows system components; successful smoke tests are not a substitute for testing on a clean PC with a physical sensor.
@@ -182,7 +182,7 @@ The build runner already has Windows system components; successful smoke tests a
 - **No sensor:** check adapter power, USB 3 connection, driver and whether another application has claimed the device.
 - **DLL errors:** extract the complete ZIP, keeping DLLs beside the executables. Do not download random DLLs from third-party DLL websites.
 - **GPU errors:** select CPU; check `Protonect --list-pipelines` for the compiled capabilities.
-- **Timeouts or disconnects:** stop capture, reconnect the sensor and refresh. Automatic reconnect is not yet implemented.
+- **Timeouts or disconnects:** stop capture, reconnect the sensor and refresh. If Auto reconnect is enabled, live capture retries the original sensor with a bounded retry count; recording is finalized rather than automatically restarted.
 
 For issues include the branch/commit, artifact or build ID, Windows/Linux version, USB controller, device/driver configuration, selected backend and diagnostics. See the [upstream troubleshooting wiki](https://github.com/OpenKinect/libfreenect2/wiki/Troubleshooting) for protocol and hardware background.
 
