@@ -49,6 +49,8 @@ jobs:
           }
           & ./portable/Protonect.exe --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $viewer = Start-Process -FilePath "$PWD/portable/KinectV2Viewer.exe" -ArgumentList '--self-test' -Wait -PassThru
+          if ($viewer.ExitCode -ne 0) { throw "KinectV2Viewer smoke test failed: $($viewer.ExitCode)" }
           Compress-Archive -Path portable/* -DestinationPath KinectV2-preview-x64.zip
       - uses: actions/upload-artifact@v4
         with:

@@ -1,5 +1,14 @@
 # libfreenect2
 
+## Modernization branch: Windows portable viewer
+
+The development branch uses C++17, CMake and current dependency packages. Windows x64 and Linux builds and hardware-independent regression tests run in [GitHub Actions](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml).
+
+For Windows, download the `KinectV2-preview-x64` artifact from a successful build, extract both the Actions artifact and its contained ZIP, and launch `KinectV2Viewer.exe`. Click **Start** to open the first detected Kinect v2 and view color, depth and infrared streams. Click **Stop** before unplugging when possible. The display uses the CPU pipeline and shows synchronized frame rate; `Protonect.exe` remains available for advanced pipeline options and troubleshooting.
+
+The application does not install a system USB driver. A powered Kinect v2, compatible USB 3 controller and correctly configured USB driver are still required; the Microsoft Visual C++ runtime may also be required on a clean PC. Physical camera operation has not yet been verified for this modernization branch. See the driver setup guidance below.
+
+
 ## Table of Contents
 
 * [Description](README.md#description)

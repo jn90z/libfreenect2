@@ -498,6 +498,10 @@ if(BUILD_TESTING)
   add_executable(registration_test tests/registration_test.cpp)
   target_link_libraries(registration_test PRIVATE freenect2)
   add_test(NAME registration COMMAND registration_test)
+  add_executable(frame_view_test tests/frame_view_test.cpp)
+  target_include_directories(frame_view_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/examples)
+  target_link_libraries(frame_view_test PRIVATE freenect2)
+  add_test(NAME frame_view COMMAND frame_view_test)
   add_executable(iso_packets_test tests/iso_packets_test.cpp)
   target_link_libraries(iso_packets_test PRIVATE ${LibUSB_LIBRARIES})
   add_test(NAME iso_packets COMMAND iso_packets_test)
@@ -533,6 +537,9 @@ if(BUILD_TESTING)
       if(EXISTS "${runtime_dll}")
         add_custom_command(TARGET frame_listener_test POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:frame_listener_test>
+          VERBATIM)
+        add_custom_command(TARGET frame_view_test POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:frame_view_test>
           VERBATIM)
         add_custom_command(TARGET registration_test POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:registration_test>
