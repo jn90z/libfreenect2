@@ -49,7 +49,7 @@ public:
   void setPacketProcessor(BaseRgbPacketProcessor *processor);
 
   virtual void onDataReceived(unsigned char* buffer, size_t length);
-  void waitUntilIdle() override { processor_->waitUntilIdle(); }
+  void waitUntilIdle() override { if (processor_) processor_->waitUntilIdle(); }
 private:
   size_t buffer_size_;
   RgbPacket packet_;

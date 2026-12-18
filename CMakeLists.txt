@@ -502,6 +502,18 @@ if(BUILD_TESTING)
   target_link_libraries(async_packet_test PRIVATE Threads::Threads)
   add_test(NAME async_packet COMMAND async_packet_test)
   set_tests_properties(async_packet PROPERTIES TIMEOUT 20)
+  # Compile internal parser implementations directly so no private symbols
+  # need to be exported from the shared library for tests.
+  add_executable(packet_parser_test tests/packet_parser_test.cpp
+    src/rgb_packet_stream_parser.cpp src/depth_packet_stream_parser.cpp
+    src/allocator.cpp src/logging.cpp)
+  target_compile_definitions(packet_parser_test PRIVATE LIBFREENECT2_STATIC_DEFINE)
+  target_link_libraries(packet_parser_test PRIVATE Threads::Threads)
+  if(LIBFREENECT2_WITH_OPENGL_SUPPORT)
+    target_link_libraries(packet_parser_test PRIVATE ${GLFW3_LIBRARIES} OpenGL::GL)
+  endif()
+  add_test(NAME packet_parser COMMAND packet_parser_test)
+  set_tests_properties(packet_parser PROPERTIES TIMEOUT 20)
   if(TARGET Protonect)
     add_test(NAME protonect_arguments COMMAND ${CMAKE_COMMAND}
       "-DPROTONECT=$<TARGET_FILE:Protonect>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/protonect_arguments.cmake")
@@ -514,6 +526,9 @@ if(BUILD_TESTING)
           VERBATIM)
         add_custom_command(TARGET iso_packets_test POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:iso_packets_test>
+          VERBATIM)
+        add_custom_command(TARGET packet_parser_test POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:packet_parser_test>
           VERBATIM)
       endif()
     endforeach()

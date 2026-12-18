@@ -29,7 +29,7 @@
 #include <libfreenect2/config.h>
 #include <libfreenect2/rgb_packet_stream_parser.h>
 #include <libfreenect2/logging.h>
-#include <memory.h>
+#include <cstring>
 
 namespace libfreenect2
 {
@@ -40,7 +40,6 @@ LIBFREENECT2_PACK(struct RawRgbPacket
   uint32_t sequence;
   uint32_t magic_header; // is 'BBBB' equal 0x42424242
 
-  unsigned char jpeg_buffer[0];
 });
 
 // starting from JPEG EOI: 0xff 0xd9
@@ -62,117 +61,114 @@ LIBFREENECT2_PACK(struct RgbPacketFooter {
 });
 
 RgbPacketStreamParser::RgbPacketStreamParser() :
-    buffer_size_(2*1024*1024),
-    processor_(noopProcessor<RgbPacket>())
+    buffer_size_(2 * 1024 * 1024),
+    packet_{},
+    processor_(nullptr)
 {
-  processor_->allocateBuffer(packet_, buffer_size_);
 }
 
 RgbPacketStreamParser::~RgbPacketStreamParser()
 {
+  if (processor_ && packet_.memory)
+    processor_->releaseBuffer(packet_);
 }
 
 void RgbPacketStreamParser::setPacketProcessor(BaseRgbPacketProcessor *processor)
 {
-  processor_->releaseBuffer(packet_);
-  processor_ = (processor != 0) ? processor : noopProcessor<RgbPacket>();
-  processor_->allocateBuffer(packet_, buffer_size_);
+  if (processor_)
+  {
+    processor_->waitUntilIdle();
+    if (packet_.memory)
+      processor_->releaseBuffer(packet_);
+  }
+  packet_ = {};
+  processor_ = processor;
+  if (processor_)
+    processor_->allocateBuffer(packet_, buffer_size_);
 }
 
 void RgbPacketStreamParser::onDataReceived(unsigned char* buffer, size_t length)
 {
-  if (packet_.memory == NULL || packet_.memory->data == NULL)
+  if (!processor_ || !packet_.memory || !packet_.memory->data || length == 0)
+    return;
+
+  Buffer &fb = *packet_.memory;
+  if (!buffer || fb.length > fb.capacity || length > fb.capacity - fb.length)
   {
-    LOG_ERROR << "Packet buffer is NULL";
+    LOG_INFO << "RGB packet exceeds buffer capacity";
+    fb.length = 0;
     return;
   }
-  Buffer &fb = *packet_.memory;
 
-  // package containing data
-  if(length > 0)
+  std::memcpy(fb.data + fb.length, buffer, length);
+  fb.length += length;
+
+  constexpr size_t overhead = sizeof(RawRgbPacket) + sizeof(RgbPacketFooter);
+  if (fb.length <= overhead)
+    return;
+
+  RgbPacketFooter footer{};
+  std::memcpy(&footer, fb.data + fb.length - sizeof(footer), sizeof(footer));
+  if (footer.magic_header != 0x39393939 || footer.magic_footer != 0x42424242)
+    return;
+
+  RawRgbPacket header{};
+  std::memcpy(&header, fb.data, sizeof(header));
+  if (fb.length != footer.packet_size || header.sequence != footer.sequence)
   {
-    if(fb.length + length <= fb.capacity)
+    LOG_INFO << "packetsize or sequence doesn't match!";
+    fb.length = 0;
+    return;
+  }
+
+  const size_t payload = fb.length - overhead;
+  if (footer.filler_length > payload)
+  {
+    LOG_INFO << "not enough space for packet filler!";
+    fb.length = 0;
+    return;
+  }
+
+  unsigned char *jpeg = fb.data + sizeof(header);
+  const size_t length_no_filler = payload - footer.filler_length;
+  size_t jpeg_length = 0;
+  // Check for JPEG EOI within zero to three trailing alignment bytes.
+  for (size_t i = 0; i < 4 && length_no_filler >= i + 2; ++i)
+  {
+    const size_t eoi = length_no_filler - i;
+    if (jpeg[eoi - 2] == 0xff && jpeg[eoi - 1] == 0xd9)
     {
-      memcpy(fb.data + fb.length, buffer, length);
-      fb.length += length;
-    }
-    else
-    {
-      LOG_INFO << "buffer overflow!";
-      fb.length = 0;
-      return;
-    }
-
-    // not enough data to do anything
-    if (fb.length <= sizeof(RawRgbPacket) + sizeof(RgbPacketFooter))
-      return;
-
-    RgbPacketFooter* footer = reinterpret_cast<RgbPacketFooter *>(&fb.data[fb.length - sizeof(RgbPacketFooter)]);
-
-    if (footer->magic_header == 0x39393939 && footer->magic_footer == 0x42424242)
-    {
-      RawRgbPacket *raw_packet = reinterpret_cast<RawRgbPacket *>(fb.data);
-
-      if (fb.length != footer->packet_size || raw_packet->sequence != footer->sequence)
-      {
-        LOG_INFO << "packetsize or sequence doesn't match!";
-        fb.length = 0;
-        return;
-      }
-
-      if (fb.length - sizeof(RawRgbPacket) - sizeof(RgbPacketFooter) < footer->filler_length)
-      {
-        LOG_INFO << "not enough space for packet filler!";
-        fb.length = 0;
-        return;
-      }
-
-      size_t jpeg_length = 0;
-      //check for JPEG EOI 0xff 0xd9 within 0 to 3 alignment bytes
-      size_t length_no_filler = fb.length - sizeof(RawRgbPacket) - sizeof(RgbPacketFooter) - footer->filler_length;
-      for (size_t i = 0; i < 4; i++)
-      {
-        if (length_no_filler < i + 2)
-          break;
-        size_t eoi = length_no_filler - i;
-
-        if (raw_packet->jpeg_buffer[eoi - 2] == 0xff && raw_packet->jpeg_buffer[eoi - 1] == 0xd9)
-          jpeg_length = eoi;
-      }
-
-      if (jpeg_length == 0)
-      {
-        LOG_INFO << "no JPEG detected!";
-        fb.length = 0;
-        return;
-      }
-
-      // can the processor handle the next image?
-      if(processor_->ready())
-      {
-        RgbPacket &rgb_packet = packet_;
-        rgb_packet.sequence = raw_packet->sequence;
-        rgb_packet.timestamp = footer->timestamp;
-        rgb_packet.exposure = footer->exposure;
-        rgb_packet.gain = footer->gain;
-        rgb_packet.gamma = footer->gamma;
-        rgb_packet.jpeg_buffer = raw_packet->jpeg_buffer;
-        rgb_packet.jpeg_buffer_length = jpeg_length;
-
-        // call the processor
-        processor_->process(rgb_packet);
-        //allocatePacket() should never return NULL when processor is ready()
-        processor_->allocateBuffer(packet_, buffer_size_);
-      }
-      else
-      {
-        LOG_DEBUG << "skipping rgb packet!";
-      }
-
-      // reset front buffer
-      packet_.memory->length = 0;
+      jpeg_length = eoi;
+      break;
     }
   }
+
+  if (jpeg_length == 0)
+  {
+    LOG_INFO << "no JPEG detected!";
+    fb.length = 0;
+    return;
+  }
+
+  if (!processor_->ready())
+  {
+    LOG_DEBUG << "skipping rgb packet!";
+    fb.length = 0;
+    return;
+  }
+
+  packet_.sequence = header.sequence;
+  packet_.timestamp = footer.timestamp;
+  packet_.exposure = footer.exposure;
+  packet_.gain = footer.gain;
+  packet_.gamma = footer.gamma;
+  packet_.jpeg_buffer = jpeg;
+  packet_.jpeg_buffer_length = jpeg_length;
+  processor_->process(packet_);
+  packet_.memory = nullptr;
+  processor_->allocateBuffer(packet_, buffer_size_);
+  if (packet_.memory)
+    packet_.memory->length = 0;
 }
 
 } /* namespace libfreenect2 */

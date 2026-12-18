@@ -28,142 +28,161 @@
 
 #include <libfreenect2/depth_packet_stream_parser.h>
 #include <libfreenect2/logging.h>
-#include <memory.h>
+#include <cstring>
 
 namespace libfreenect2
 {
 
+namespace
+{
+constexpr size_t subpacket_size = 512u * 424u * 11u / 8u;
+constexpr uint32_t subpacket_count = 10;
+constexpr uint32_t complete_mask = (1u << subpacket_count) - 1u;
+}
+
 DepthPacketStreamParser::DepthPacketStreamParser() :
-    processor_(noopProcessor<DepthPacket>()),
-    processed_packets_(-1),
+    processor_(nullptr),
+    buffer_size_(subpacket_count * subpacket_size),
+    packet_{},
+    work_buffer_{},
+    processed_packets_(UINT32_MAX),
     current_sequence_(0),
     current_subsequence_(0)
 {
-  size_t single_image = 512*424*11/8;
-  buffer_size_ = 10 * single_image;
-
-  processor_->allocateBuffer(packet_, buffer_size_);
-
-  work_buffer_.data = new unsigned char[single_image];
-  work_buffer_.capacity = single_image;
-  work_buffer_.length = 0;
+  work_buffer_.data = new unsigned char[subpacket_size];
+  work_buffer_.capacity = subpacket_size;
 }
 
 DepthPacketStreamParser::~DepthPacketStreamParser()
 {
+  if (processor_ && packet_.memory)
+    processor_->releaseBuffer(packet_);
   delete[] work_buffer_.data;
 }
 
-void DepthPacketStreamParser::setPacketProcessor(libfreenect2::BaseDepthPacketProcessor *processor)
+void DepthPacketStreamParser::setPacketProcessor(BaseDepthPacketProcessor *processor)
 {
-  processor_->releaseBuffer(packet_);
-  processor_ = (processor != 0) ? processor : noopProcessor<DepthPacket>();
-  processor_->allocateBuffer(packet_, buffer_size_);
+  if (processor_)
+  {
+    processor_->waitUntilIdle();
+    if (packet_.memory)
+      processor_->releaseBuffer(packet_);
+  }
+  packet_ = {};
+  processor_ = processor;
+  work_buffer_.length = 0;
+  current_sequence_ = 0;
+  current_subsequence_ = 0;
+  processed_packets_ = UINT32_MAX;
+  if (processor_)
+    processor_->allocateBuffer(packet_, buffer_size_);
 }
 
 void DepthPacketStreamParser::onDataReceived(unsigned char* buffer, size_t in_length)
 {
-  if (packet_.memory == NULL || packet_.memory->data == NULL)
+  if (!processor_ || !packet_.memory || !packet_.memory->data)
+    return;
+  Buffer &wb = work_buffer_;
+  if (in_length == 0)
   {
-    LOG_ERROR << "Packet buffer is NULL";
+    // Synchronize to a subpacket boundary.
+    wb.length = 0;
     return;
   }
-  Buffer &wb = work_buffer_;
 
-  if(in_length == 0)
+  if (!buffer || wb.length > wb.capacity)
   {
-    //synchronize to subpacket boundary
     wb.length = 0;
+    return;
   }
-  else
+
+  DepthSubPacketFooter footer{};
+  const size_t remaining = wb.capacity - wb.length;
+  const bool footer_found = in_length == remaining + sizeof(footer);
+  if (footer_found)
   {
-    DepthSubPacketFooter *footer = 0;
-    bool footer_found = false;
+    // Copy wire data into a real object instead of dereferencing a possibly
+    // unaligned pointer into the USB buffer.
+    in_length -= sizeof(footer);
+    std::memcpy(&footer, buffer + in_length, sizeof(footer));
+  }
 
-    if(wb.length + in_length == wb.capacity + sizeof(DepthSubPacketFooter))
+  if (in_length > remaining)
+  {
+    LOG_DEBUG << "subpacket too large";
+    wb.length = 0;
+    return;
+  }
+
+  std::memcpy(wb.data + wb.length, buffer, in_length);
+  wb.length += in_length;
+  if (!footer_found)
+    return;
+
+  // Validate before any shift, offset calculation or frame bookkeeping.
+  if (footer.length != subpacket_size || footer.length != wb.length ||
+      footer.subsequence >= subpacket_count)
+  {
+    LOG_DEBUG << "invalid depth subpacket length or index";
+    wb.length = 0;
+    return;
+  }
+
+  if (current_sequence_ != footer.sequence)
+  {
+    if (current_subsequence_ == complete_mask)
     {
-      in_length -= sizeof(DepthSubPacketFooter);
-      footer = reinterpret_cast<DepthSubPacketFooter *>(&buffer[in_length]);
-      footer_found = true;
-    }
-
-    if(wb.length + in_length > wb.capacity)
-    {
-      LOG_DEBUG << "subpacket too large";
-      wb.length = 0;
-      return;
-    }
-
-    memcpy(wb.data + wb.length, buffer, in_length);
-    wb.length += in_length;
-
-    if(footer_found)
-    {
-      if(footer->length != wb.length)
+      if (processor_->ready())
       {
-        LOG_DEBUG << "image data too short!";
+        packet_.sequence = current_sequence_;
+        packet_.timestamp = footer.timestamp; // Preserve legacy timestamp convention.
+        packet_.buffer = packet_.memory->data;
+        packet_.buffer_length = buffer_size_;
+        processor_->process(packet_);
+        // The submitted buffer belongs to the processor now.
+        packet_.memory = nullptr;
+        processor_->allocateBuffer(packet_, buffer_size_);
+
+        ++processed_packets_;
+        if (processed_packets_ == 0)
+          processed_packets_ = current_sequence_;
+        const uint32_t diff = current_sequence_ - processed_packets_;
+        constexpr uint32_t interval = 30;
+        if ((current_sequence_ % interval == 0 && diff != 0) || diff >= interval)
+        {
+          LOG_INFO << diff << " packets were lost";
+          processed_packets_ = current_sequence_;
+        }
       }
       else
-      {
-        if(current_sequence_ != footer->sequence)
-        {
-          if(current_subsequence_ == 0x3ff)
-          {
-            if(processor_->ready())
-            {
-              DepthPacket &packet = packet_;
-              packet.sequence = current_sequence_;
-              packet.timestamp = footer->timestamp;
-              packet.buffer = packet_.memory->data;
-              packet.buffer_length = packet_.memory->capacity;
-
-              processor_->process(packet);
-              processor_->allocateBuffer(packet_, buffer_size_);
-
-              processed_packets_++;
-              if (processed_packets_ == 0)
-                processed_packets_ = current_sequence_;
-              int diff = current_sequence_ - processed_packets_;
-              const int interval = 30;
-              if ((current_sequence_ % interval == 0 && diff != 0) || diff >= interval)
-              {
-                LOG_INFO << diff << " packets were lost";
-                processed_packets_ = current_sequence_;
-              }
-            }
-            else
-            {
-              LOG_DEBUG << "skipping depth packet";
-            }
-          }
-          else
-          {
-            LOG_DEBUG << "not all subsequences received " << current_subsequence_;
-          }
-
-          current_sequence_ = footer->sequence;
-          current_subsequence_ = 0;
-        }
-
-        Buffer &fb = *packet_.memory;
-
-        // set the bit corresponding to the subsequence number to 1
-        current_subsequence_ |= 1 << footer->subsequence;
-
-        if(footer->subsequence * footer->length > fb.capacity)
-        {
-          LOG_DEBUG << "front buffer too short! subsequence number is " << footer->subsequence;
-        }
-        else
-        {
-          memcpy(fb.data + (footer->subsequence * footer->length), wb.data + (wb.length - footer->length), footer->length);
-        }
-      }
-
-      // reset working buffer
-      wb.length = 0;
+        LOG_DEBUG << "skipping depth packet";
     }
+    else
+      LOG_DEBUG << "not all subsequences received " << current_subsequence_;
+
+    current_sequence_ = footer.sequence;
+    current_subsequence_ = 0;
   }
+
+  // Allocation can fail after dispatching a frame; do not dereference it.
+  if (!packet_.memory || !packet_.memory->data)
+  {
+    wb.length = 0;
+    return;
+  }
+
+  Buffer &fb = *packet_.memory;
+  const size_t offset = static_cast<size_t>(footer.subsequence) * subpacket_size;
+  if (offset <= fb.capacity && subpacket_size <= fb.capacity - offset)
+  {
+    std::memcpy(fb.data + offset, wb.data, subpacket_size);
+    // Mark only successfully copied subpackets as received.
+    current_subsequence_ |= (1u << footer.subsequence);
+  }
+  else
+    LOG_DEBUG << "front buffer too short";
+
+  wb.length = 0;
 }
 
 } /* namespace libfreenect2 */
