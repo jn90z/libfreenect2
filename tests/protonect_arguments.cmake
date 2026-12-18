@@ -1,0 +1,17 @@
+# No Kinect hardware is required: these errors must be detected before discovery.
+function(expect_failure expected)
+  execute_process(COMMAND "${PROTONECT}" ${ARGN}
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 10)
+  if(NOT result MATCHES "^-?[0-9]+$" OR result EQUAL 0 OR NOT error MATCHES "${expected}")
+    message(FATAL_ERROR "Unexpected result for ${ARGN}: ${result}\n${output}\n${error}")
+  endif()
+endfunction()
+expect_failure("requires a positive decimal count" -frames)
+expect_failure("invalid frame count" -frames 0)
+expect_failure("invalid frame count" -frames -1)
+expect_failure("invalid frame count" -frames 12abc)
+expect_failure("invalid frame count" -frames 9999999999999999999999999999999999999)
+execute_process(COMMAND "${PROTONECT}" --help RESULT_VARIABLE result TIMEOUT 10)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "Protonect --help failed: ${result}")
+endif()

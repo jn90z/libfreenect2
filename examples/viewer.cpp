@@ -13,10 +13,14 @@ static void glfwErrorCallback(int error, const char* description)
   std::cerr << "GLFW error " << error << " " << description << std::endl;
 }
 
-void Viewer::initialize()
+bool Viewer::initialize()
 {
     // init glfw - if already initialized nothing happens
-    glfwInit();
+    if (!glfwInit())
+    {
+        std::cerr << "Failed to initialize GLFW." << std::endl;
+        return false;
+    }
 
     GLFWerrorfun prev_func = glfwSetErrorCallback(glfwErrorCallback);
     if (prev_func)
@@ -26,11 +30,11 @@ void Viewer::initialize()
     glfwDefaultWindowHints();
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
 #ifdef __APPLE__
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 #else
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_ANY_PROFILE);
 #endif
     //glfwWindowHint(GLFW_VISIBLE, debug ? GL_TRUE : GL_FALSE);
@@ -39,7 +43,7 @@ void Viewer::initialize()
     if (window == NULL)
     {
         std::cerr << "Failed to create opengl window." << std::endl;
-        exit(-1);
+        return false;
     }
 
     glfwMakeContextCurrent(window);
@@ -112,6 +116,7 @@ void Viewer::initialize()
     glfwSetWindowSizeCallback(window, Viewer::winsize_callbackstatic);
 
     shouldStop = false;
+    return true;
 }
 
 void Viewer::winsize_callbackstatic(GLFWwindow* window, int w, int h)
@@ -232,7 +237,13 @@ bool Viewer::render()
 
     // put the stuff we've been drawing onto the display
     glfwSwapBuffers(window);
-    // update other events like input handling 
+    // Frames are borrowed only for this render; the listener releases them next.
+    frames.clear();
+    return pollEvents();
+}
+
+bool Viewer::pollEvents()
+{
     glfwPollEvents();
 
     return shouldStop || glfwWindowShouldClose(window);

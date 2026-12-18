@@ -275,9 +275,10 @@ private:
     int win_height;
 public:
     Viewer();
-    void initialize();
+    bool initialize();
     virtual void onOpenGLBindingsChanged(OpenGLBindings *b);
     bool render();
+    bool pollEvents();
     void addFrame(std::string id,libfreenect2::Frame* frame);
     void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods);
     void winsize_callback(GLFWwindow* window, int w, int h);

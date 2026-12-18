@@ -77,6 +77,8 @@ ADD_EXECUTABLE(Protonect
   ${Protonect_src}
 )
 
+target_compile_features(Protonect PRIVATE cxx_std_17)
+
 TARGET_LINK_LIBRARIES(Protonect
   ${Protonect_LIBRARIES}
 )

@@ -29,6 +29,11 @@
 #include <iostream>
 #include <cstdlib>
 #include <signal.h>
+#include <charconv>
+#include <chrono>
+#include <limits>
+#include <memory>
+#include <thread>
 
 /// [headers]
 #include <libfreenect2/libfreenect2.hpp>
@@ -42,32 +47,18 @@
 #endif
 
 
-bool protonect_shutdown = false; ///< Whether the running application should shut down.
+volatile sig_atomic_t protonect_shutdown = 0;
+volatile sig_atomic_t pause_requested = 0;
 
-void sigint_handler(int s)
+void sigint_handler(int)
 {
-  protonect_shutdown = true;
+  protonect_shutdown = 1;
 }
 
-bool protonect_paused = false;
-libfreenect2::Freenect2Device *devtopause;
-
-//Doing non-trivial things in signal handler is bad. If you want to pause,
-//do it in another thread.
-//Though libusb operations are generally thread safe, I cannot guarantee
-//everything above is thread safe when calling start()/stop() while
-//waitForNewFrame().
-void sigusr1_handler(int s)
+// Only set a flag in the signal handler; USB operations run on the main thread.
+void sigusr1_handler(int)
 {
-  if (devtopause == 0)
-    return;
-/// [pause]
-  if (protonect_paused)
-    devtopause->start();
-  else
-    devtopause->stop();
-  protonect_paused = !protonect_paused;
-/// [pause]
+  pause_requested = 1;
 }
 
 //The following demostrates how to create a custom logger
@@ -144,9 +135,7 @@ int main(int argc, char *argv[])
 /// [file logging]
 
 /// [context]
-  libfreenect2::Freenect2 freenect2;
-  libfreenect2::Freenect2Device *dev = 0;
-  libfreenect2::PacketPipeline *pipeline = 0;
+  std::unique_ptr<libfreenect2::PacketPipeline> pipeline;
 /// [context]
 
   std::string serial = "";
@@ -155,7 +144,7 @@ int main(int argc, char *argv[])
   bool enable_rgb = true;
   bool enable_depth = true;
   int deviceId = -1;
-  size_t framemax = -1;
+  size_t framemax = (std::numeric_limits<size_t>::max)();
 
   for(int argI = 1; argI < argc; ++argI)
   {
@@ -179,14 +168,14 @@ int main(int argc, char *argv[])
     {
       if(!pipeline)
 /// [pipeline]
-        pipeline = new libfreenect2::CpuPacketPipeline();
+        pipeline.reset(new libfreenect2::CpuPacketPipeline());
 /// [pipeline]
     }
     else if(arg == "gl")
     {
 #ifdef LIBFREENECT2_WITH_OPENGL_SUPPORT
       if(!pipeline)
-        pipeline = new libfreenect2::OpenGLPacketPipeline();
+        pipeline.reset(new libfreenect2::OpenGLPacketPipeline());
 #else
       std::cout << "OpenGL pipeline is not supported!" << std::endl;
 #endif
@@ -195,7 +184,7 @@ int main(int argc, char *argv[])
     {
 #ifdef LIBFREENECT2_WITH_OPENCL_SUPPORT
       if(!pipeline)
-        pipeline = new libfreenect2::OpenCLPacketPipeline(deviceId);
+        pipeline.reset(new libfreenect2::OpenCLPacketPipeline(deviceId));
 #else
       std::cout << "OpenCL pipeline is not supported!" << std::endl;
 #endif
@@ -204,7 +193,7 @@ int main(int argc, char *argv[])
     {
 #ifdef LIBFREENECT2_WITH_OPENCL_SUPPORT
       if(!pipeline)
-        pipeline = new libfreenect2::OpenCLKdePacketPipeline(deviceId);
+        pipeline.reset(new libfreenect2::OpenCLKdePacketPipeline(deviceId));
 #else
       std::cout << "OpenCL pipeline is not supported!" << std::endl;
 #endif
@@ -213,7 +202,7 @@ int main(int argc, char *argv[])
     {
 #ifdef LIBFREENECT2_WITH_CUDA_SUPPORT
       if(!pipeline)
-        pipeline = new libfreenect2::CudaPacketPipeline(deviceId);
+        pipeline.reset(new libfreenect2::CudaPacketPipeline(deviceId));
 #else
       std::cout << "CUDA pipeline is not supported!" << std::endl;
 #endif
@@ -222,7 +211,7 @@ int main(int argc, char *argv[])
     {
 #ifdef LIBFREENECT2_WITH_CUDA_SUPPORT
       if(!pipeline)
-        pipeline = new libfreenect2::CudaKdePacketPipeline(deviceId);
+        pipeline.reset(new libfreenect2::CudaKdePacketPipeline(deviceId));
 #else
       std::cout << "CUDA pipeline is not supported!" << std::endl;
 #endif
@@ -245,10 +234,16 @@ int main(int argc, char *argv[])
     }
     else if(arg == "-frames")
     {
-      ++argI;
-      framemax = strtol(argv[argI], NULL, 0);
-      if (framemax == 0) {
-        std::cerr << "invalid frame count '" << argv[argI] << "'" << std::endl;
+      if (++argI >= argc)
+      {
+        std::cerr << "-frames requires a positive decimal count" << std::endl;
+        return -1;
+      }
+      const std::string count(argv[argI]);
+      const auto parsed = std::from_chars(count.data(), count.data() + count.size(), framemax);
+      if (parsed.ec != std::errc() || parsed.ptr != count.data() + count.size() || framemax == 0)
+      {
+        std::cerr << "invalid frame count '" << count << "'" << std::endl;
         return -1;
       }
     }
@@ -263,6 +258,17 @@ int main(int argc, char *argv[])
     std::cerr << "Disabling both streams is not allowed!" << std::endl;
     return -1;
   }
+
+  // Keep the listener alive until after the context destroys its devices.
+  int types = 0;
+  if (enable_rgb)
+    types |= libfreenect2::Frame::Color;
+  if (enable_depth)
+    types |= libfreenect2::Frame::Ir | libfreenect2::Frame::Depth;
+  libfreenect2::SyncMultiFrameListener listener(types);
+  libfreenect2::FrameMap frames;
+  libfreenect2::Freenect2 freenect2;
+  libfreenect2::Freenect2Device *dev = nullptr;
 
 /// [discovery]
   if(freenect2.enumerateDevices() == 0)
@@ -280,7 +286,7 @@ int main(int argc, char *argv[])
   if(pipeline)
   {
 /// [open]
-    dev = freenect2.openDevice(serial, pipeline);
+    dev = freenect2.openDevice(serial, pipeline.release());
 /// [open]
   }
   else
@@ -294,37 +300,24 @@ int main(int argc, char *argv[])
     return -1;
   }
 
-  devtopause = dev;
+  protonect_shutdown = 0;
+  pause_requested = 0;
 
   signal(SIGINT,sigint_handler);
 #ifdef SIGUSR1
   signal(SIGUSR1, sigusr1_handler);
 #endif
-  protonect_shutdown = false;
 
 /// [listeners]
-  int types = 0;
-  if (enable_rgb)
-    types |= libfreenect2::Frame::Color;
-  if (enable_depth)
-    types |= libfreenect2::Frame::Ir | libfreenect2::Frame::Depth;
-  libfreenect2::SyncMultiFrameListener listener(types);
-  libfreenect2::FrameMap frames;
-
   dev->setColorFrameListener(&listener);
   dev->setIrAndDepthFrameListener(&listener);
 /// [listeners]
 
 /// [start]
-  if (enable_rgb && enable_depth)
+  if (!dev->startStreams(enable_rgb, enable_depth))
   {
-    if (!dev->start())
-      return -1;
-  }
-  else
-  {
-    if (!dev->startStreams(enable_rgb, enable_depth))
-      return -1;
+    dev->close();
+    return -1;
   }
 
   std::cout << "device serial: " << dev->getSerialNumber() << std::endl;
@@ -332,27 +325,69 @@ int main(int argc, char *argv[])
 /// [start]
 
 /// [registration setup]
-  libfreenect2::Registration* registration = new libfreenect2::Registration(dev->getIrCameraParams(), dev->getColorCameraParams());
+  auto registration = std::make_unique<libfreenect2::Registration>(dev->getIrCameraParams(), dev->getColorCameraParams());
   libfreenect2::Frame undistorted(512, 424, 4), registered(512, 424, 4);
 /// [registration setup]
 
   size_t framecount = 0;
 #ifdef EXAMPLES_WITH_OPENGL_SUPPORT
   Viewer viewer;
-  if (viewer_enabled)
-    viewer.initialize();
+  if (viewer_enabled && !viewer.initialize())
+  {
+    dev->stop();
+    dev->close();
+    return -1;
+  }
 #else
   viewer_enabled = false;
 #endif
 
 /// [loop start]
-  while(!protonect_shutdown && (framemax == (size_t)-1 || framecount < framemax))
+  bool paused = false;
+  int exit_status = 0;
+  using Clock = std::chrono::steady_clock;
+  auto deadline = Clock::now() + std::chrono::seconds(10);
+  while (!protonect_shutdown && framecount < framemax)
   {
-    if (!listener.waitForNewFrame(frames, 10*1000)) // 10 sconds
+    if (pause_requested)
     {
-      std::cout << "timeout!" << std::endl;
-      return -1;
+      pause_requested = 0;
+/// [pause]
+      if (paused ? !dev->startStreams(enable_rgb, enable_depth) : !dev->stop())
+      {
+        std::cerr << "Failed to change streaming state." << std::endl;
+        exit_status = -1;
+        break;
+      }
+      paused = !paused;
+/// [pause]
+      deadline = Clock::now() + std::chrono::seconds(10);
     }
+    if (paused)
+    {
+#ifdef EXAMPLES_WITH_OPENGL_SUPPORT
+      if (viewer_enabled && viewer.pollEvents())
+        break;
+#endif
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      continue;
+    }
+    // Poll in short intervals so shutdown and pause signals remain responsive.
+    if (!listener.waitForNewFrame(frames, 100))
+    {
+#ifdef EXAMPLES_WITH_OPENGL_SUPPORT
+      if (viewer_enabled && viewer.pollEvents())
+        break;
+#endif
+      if (Clock::now() >= deadline && !protonect_shutdown && !pause_requested)
+      {
+        std::cerr << "timeout!" << std::endl;
+        exit_status = -1;
+        break;
+      }
+      continue;
+    }
+    deadline = Clock::now() + std::chrono::seconds(10);
     libfreenect2::Frame *rgb = frames[libfreenect2::Frame::Color];
     libfreenect2::Frame *ir = frames[libfreenect2::Frame::Ir];
     libfreenect2::Frame *depth = frames[libfreenect2::Frame::Depth];
@@ -389,7 +424,8 @@ int main(int argc, char *argv[])
       viewer.addFrame("registered", &registered);
     }
 
-    protonect_shutdown = protonect_shutdown || viewer.render();
+    if (viewer.render())
+      protonect_shutdown = 1;
 #endif
 
 /// [loop end]
@@ -398,14 +434,12 @@ int main(int argc, char *argv[])
   }
 /// [loop end]
 
-  // TODO: restarting ir stream doesn't work!
-  // TODO: bad things will happen, if frame listeners are freed before dev->stop() :(
 /// [stop]
-  dev->stop();
-  dev->close();
+  if (!paused && !dev->stop())
+    exit_status = -1;
+  if (!dev->close())
+    exit_status = -1;
 /// [stop]
 
-  delete registration;
-
-  return 0;
+  return exit_status;
 }
