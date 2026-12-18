@@ -181,7 +181,8 @@ private:
   {
     // The context owns devices and the pipeline; keep the listener alive
     // until the context has drained and closed its device.
-    SyncMultiFrameListener listener(Frame::Color | Frame::Ir | Frame::Depth);
+    SyncMultiFrameListener listener(Frame::Color | Frame::Ir | Frame::Depth,
+                                    SyncMultiFrameListener::Buffering::OnePendingSet);
     Freenect2 context;
     const auto serials = enumerate(context);
     if (stop_) { setStatus("Stopped."); return CaptureResult::done; }

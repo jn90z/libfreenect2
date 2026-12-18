@@ -52,24 +52,35 @@ public:
    * @param frame_types Use bitwise or to combine multiple types, e.g. `Frame::Ir | Frame::Depth`.
    */
   SyncMultiFrameListener(unsigned int frame_types);
+  /** Optional delivery policy. The original constructor retains its
+   * historical drop-while-busy behavior.
+   */
+  enum class Buffering { DropWhileBusy, OnePendingSet };
+  /** OnePendingSet accepts up to one additional complete set while the
+   * consumer owns the current set. A complete pending set is not replaced.
+   * IR and depth are paired by sensor sequence and timestamp when both are
+   * subscribed; color is grouped by arrival, not hardware synchronization.
+   * Single consumer, bounded memory.
+   */
+  SyncMultiFrameListener(unsigned int frame_types, Buffering buffering);
   virtual ~SyncMultiFrameListener();
 
   /** Test if there are new frames. Non-blocking. */
   bool hasNewFrame() const;
 
   /** Wait milliseconds for new frames.
-   * @param[out] frame Caller is responsible to release the frames in `frame`.
+   * @param[out] frame Must be empty. Release each delivered set before requesting another.
    * @param milliseconds Timeout. This parameter is ignored if not built with C++11 threading support.
    * @return true if a frame is received; false if not.
    */
   bool waitForNewFrame(FrameMap &frame, int milliseconds);
 
   /** Wait indefinitely for new frames.
-   * @param[out] frame Caller is responsible to release the frames in `frame`.
+   * @param[out] frame Must be empty. Release each delivered set before requesting another.
    */
   void waitForNewFrame(FrameMap &frame);
 
-  /** Shortcut to delete all frames in `frame`. */
+  /** Release a set obtained from this listener; an empty map is a no-op. */
   void release(FrameMap &frame);
 
   virtual bool onNewFrame(Frame::Type type, Frame *frame);

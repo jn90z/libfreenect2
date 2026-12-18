@@ -30,6 +30,7 @@
 #include <libfreenect2/threading.h>
 #include <limits>
 #include <new>
+#include <stdexcept>
 
 namespace libfreenect2
 {
@@ -87,60 +88,67 @@ public:
   FrameMap next_frame_;
 
   const unsigned int subscribed_frame_types_;
-  unsigned int ready_frame_types_;
-  bool current_frame_released_;
+  const bool buffer_pending_;
+  unsigned int ready_frame_types_ = 0;
+  bool current_frame_released_ = true;
 
-  SyncMultiFrameListenerImpl(unsigned int frame_types) :
+  SyncMultiFrameListenerImpl(unsigned int frame_types, SyncMultiFrameListener::Buffering buffering) :
     subscribed_frame_types_(frame_types),
-    ready_frame_types_(0),
-    current_frame_released_(true)
+    buffer_pending_(buffering == SyncMultiFrameListener::Buffering::OnePendingSet)
   {
+    constexpr unsigned valid_types = Frame::Color | Frame::Ir | Frame::Depth;
+    if (!frame_types || (frame_types & ~valid_types))
+      throw std::invalid_argument("Invalid frame listener subscription");
   }
 
   bool hasNewFrame() const
   {
-    return ready_frame_types_ == subscribed_frame_types_;
+    return current_frame_released_ && ready_frame_types_ == subscribed_frame_types_;
+  }
+
+  void take(FrameMap &frame)
+  {
+    // Empty output map required. Swap map nodes rather than copying them
+    // and allocating while holding the producer/consumer mutex.
+    frame.swap(next_frame_);
+    ready_frame_types_ = 0;
+    current_frame_released_ = false;
   }
 };
 
 SyncMultiFrameListener::SyncMultiFrameListener(unsigned int frame_types) :
-    impl_(new SyncMultiFrameListenerImpl(frame_types))
+    SyncMultiFrameListener(frame_types, Buffering::DropWhileBusy)
+{
+}
+
+SyncMultiFrameListener::SyncMultiFrameListener(unsigned int frame_types, Buffering buffering) :
+    impl_(new SyncMultiFrameListenerImpl(frame_types, buffering))
 {
 }
 
 SyncMultiFrameListener::~SyncMultiFrameListener()
 {
-  release(impl_->next_frame_);
+  // Producers must be stopped before destruction. The consumer owns any
+  // outstanding delivered map; only destroy frames retained by the listener.
+  for (auto &entry : impl_->next_frame_) delete entry.second;
   delete impl_;
 }
 
 bool SyncMultiFrameListener::hasNewFrame() const
 {
   libfreenect2::unique_lock l(impl_->mutex_);
-
   return impl_->hasNewFrame();
 }
 
 bool SyncMultiFrameListener::waitForNewFrame(FrameMap &frame, int milliseconds)
 {
+  if (!frame.empty()) return false;
 #ifdef LIBFREENECT2_THREADING_STDLIB
   libfreenect2::unique_lock l(impl_->mutex_);
-
   auto predicate = [this]{ return impl_->hasNewFrame(); };
-
-  if(impl_->condition_.wait_for(l, std::chrono::milliseconds(milliseconds), predicate))
-  {
-    frame = impl_->next_frame_;
-    impl_->next_frame_.clear();
-    impl_->ready_frame_types_ = 0;
-    impl_->current_frame_released_ = false;
-
-    return true;
-  }
-  else
-  {
-    return false;
-  }
+  if (!impl_->condition_.wait_for(l, std::chrono::milliseconds(milliseconds), predicate)) return false;
+  impl_->take(frame);
+  return true;
 #else
   waitForNewFrame(frame);
   return true;
@@ -149,63 +157,65 @@ bool SyncMultiFrameListener::waitForNewFrame(FrameMap &frame, int milliseconds)
 
 void SyncMultiFrameListener::waitForNewFrame(FrameMap &frame)
 {
+  if (!frame.empty()) throw std::invalid_argument("Release frame map before waiting");
   libfreenect2::unique_lock l(impl_->mutex_);
-
-  while(!impl_->hasNewFrame())
+  while (!impl_->hasNewFrame())
   {
     WAIT_CONDITION(impl_->condition_, impl_->mutex_, l)
   }
-
-  frame = impl_->next_frame_;
-  impl_->next_frame_.clear();
-  impl_->ready_frame_types_ = 0;
-  impl_->current_frame_released_ = false;
+  impl_->take(frame);
 }
 
 void SyncMultiFrameListener::release(FrameMap &frame)
 {
-  for(FrameMap::iterator it = frame.begin(); it != frame.end(); ++it)
-  {
-    delete it->second;
-    it->second = 0;
-  }
-
+  if (frame.empty()) return;
+  for (auto &entry : frame) delete entry.second;
   frame.clear();
-
   {
     libfreenect2::lock_guard l(impl_->mutex_);
     impl_->current_frame_released_ = true;
   }
+  impl_->condition_.notify_one(); // a buffered set may now be consumable
 }
 
 bool SyncMultiFrameListener::onNewFrame(Frame::Type type, Frame *frame)
 {
-  if((impl_->subscribed_frame_types_ & type) == 0) return false;
+  if (!frame || (type != Frame::Color && type != Frame::Depth && type != Frame::Ir) ||
+      (impl_->subscribed_frame_types_ & type) == 0) return false;
 
   {
     libfreenect2::lock_guard l(impl_->mutex_);
+    if (!impl_->current_frame_released_ && !impl_->buffer_pending_) return false;
 
-    if (!impl_->current_frame_released_)
-      return false;
-
-    FrameMap::iterator it = impl_->next_frame_.find(type);
-
-    if(it != impl_->next_frame_.end())
+    if (impl_->buffer_pending_)
     {
-      // replace frame
+      // Keep one completed pending set stable until the consumer takes it.
+      if (impl_->ready_frame_types_ == impl_->subscribed_frame_types_) return false;
+      if (type == Frame::Ir || type == Frame::Depth)
+      {
+        const Frame::Type paired_type = type == Frame::Ir ? Frame::Depth : Frame::Ir;
+        const auto paired = impl_->next_frame_.find(paired_type);
+        if (paired != impl_->next_frame_.end() &&
+            (paired->second->sequence != frame->sequence || paired->second->timestamp != frame->timestamp))
+        {
+          delete paired->second;
+          impl_->next_frame_.erase(paired);
+          impl_->ready_frame_types_ &= ~static_cast<unsigned>(paired_type);
+        }
+      }
+    }
+
+    const auto it = impl_->next_frame_.find(type);
+    if (it != impl_->next_frame_.end())
+    {
       delete it->second;
       it->second = frame;
     }
-    else
-    {
-      impl_->next_frame_[type] = frame;
-    }
+    else impl_->next_frame_.emplace(type, frame);
 
     impl_->ready_frame_types_ |= type;
   }
-
   impl_->condition_.notify_one();
-
   return true;
 }
 

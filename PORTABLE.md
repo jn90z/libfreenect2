@@ -29,6 +29,8 @@ During live capture, the status area shows complete frame sets per second, rejec
 
 The viewer reuses capture and rendering buffers to reduce recurring large allocations while keeping frozen snapshots unchanged. Invalid or missing frames clear their associated preview and export data. The improvement reduces allocation overhead, not a guarantee of sustained sensor frame rate.
 
+The viewer uses a one-pending-set listener to overlap decoding with processing. IR and depth are paired by matching sensor sequence and timestamp, while color is grouped by arrival. A full pending set is retained until consumed; excess arrivals may still be dropped. This is bounded buffering, not guaranteed lossless capture. The CPU decoder also reuses processing scratch buffers and enforces its selected depth range independently of filtering.
+
 The viewer offers CPU and any compiled OpenCL/CUDA depth backends. A selected backend must initialize successfully; if not, select CPU. OpenGL remains a Protonect-only option for now. Run `Protonect.exe --list-pipelines` to list compiled backends (not runtime GPU availability); `dump` is library-only and is not a viewer selection. See `licenses/CREDITS.md` for provenance. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
 
 ## Portability

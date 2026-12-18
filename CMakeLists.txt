@@ -505,6 +505,10 @@ if(BUILD_TESTING)
   add_executable(frame_listener_test tests/frame_listener_test.cpp)
   target_link_libraries(frame_listener_test PRIVATE freenect2 Threads::Threads)
   add_test(NAME frame_listener COMMAND frame_listener_test)
+  add_executable(cpu_depth_filter_test tests/cpu_depth_filter_test.cpp)
+  target_link_libraries(cpu_depth_filter_test PRIVATE freenect2 Threads::Threads)
+  add_test(NAME cpu_depth_filter COMMAND cpu_depth_filter_test)
+  set_tests_properties(cpu_depth_filter PROPERTIES TIMEOUT 30)
   add_executable(registration_test tests/registration_test.cpp)
   target_link_libraries(registration_test PRIVATE freenect2)
   add_test(NAME registration COMMAND registration_test)
@@ -558,6 +562,9 @@ if(BUILD_TESTING)
       if(EXISTS "${runtime_dll}")
         add_custom_command(TARGET frame_listener_test POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:frame_listener_test>
+          VERBATIM)
+        add_custom_command(TARGET cpu_depth_filter_test POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:cpu_depth_filter_test>
           VERBATIM)
         add_custom_command(TARGET frame_view_test POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_dll}" $<TARGET_FILE_DIR:frame_view_test>

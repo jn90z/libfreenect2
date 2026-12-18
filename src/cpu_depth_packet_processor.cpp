@@ -60,13 +60,13 @@ template<typename ScalarT>
 struct Mat
 {
 private:
-  bool owns_buffer; ///< Whether the matrix owns the data buffer (and should dispose it when deleted).
-  unsigned char *buffer_; ///< Data buffer of the matrix (row major).
-  unsigned char *buffer_end_; ///< End of the buffer (just after the last element).
-  int width_;  ///< Number of elements in the matrix.
-  int height_; ///< Number of rows in the matrix.
-  int x_step;  ///< Number of bytes in one element.
-  int y_step;  ///< Number of bytes in one row.
+  bool owns_buffer = false; ///< Whether the matrix owns the data buffer (and should dispose it when deleted).
+  unsigned char *buffer_ = nullptr; ///< Data buffer of the matrix (row major).
+  unsigned char *buffer_end_ = nullptr; ///< End of the buffer (just after the last element).
+  int width_ = 0;  ///< Number of elements in the matrix.
+  int height_ = 0; ///< Number of rows in the matrix.
+  int x_step = 0;  ///< Number of bytes in one element.
+  int y_step = 0;  ///< Number of bytes in one row.
 
   /**
    * Allocate a buffer.
@@ -96,20 +96,17 @@ private:
 
   void deallocate()
   {
-    if(owns_buffer && buffer_ != 0)
-    {
-      delete[] buffer_;
-      owns_buffer = false;
-      buffer_ = 0;
-      buffer_end_ = 0;
-    }
+    if(owns_buffer) delete[] buffer_;
+    owns_buffer = false;
+    buffer_ = buffer_end_ = nullptr;
+    width_ = height_ = x_step = y_step = 0;
   }
 
 public:
   /** Default constructor. */
-  Mat():buffer_(0), buffer_end_(0)
-  {
-  }
+  Mat() = default;
+  Mat(const Mat &) = delete;
+  Mat &operator=(const Mat &) = delete;
 
   /**
    * Constructor with locally allocated buffer.
@@ -165,6 +162,7 @@ public:
    */
   void create(int height, int width)
   {
+    if (owns_buffer && buffer_ && width_ == width && height_ == height) return;
     deallocate();
     allocate(width, height);
   }
@@ -272,6 +270,11 @@ class CpuDepthPacketProcessorImpl: public WithPerfLogging
 public:
   Mat<uint16_t> p0_table0, p0_table1, p0_table2;
   Mat<float> x_table, z_table;
+  // Scratch matrices are private to the serialized CPU packet processor.
+  // Allocate lazily and reuse throughout the stream instead of per packet.
+  Mat<Vec<float, 9> > measurements, filtered_measurements;
+  Mat<unsigned char> max_edge_test;
+  Mat<Vec<float, 3> > depth_ir_sums;
 
   int16_t lut11to16[2048];
 
@@ -885,11 +888,10 @@ void CpuDepthPacketProcessor::process(const DepthPacket &packet)
   impl_->ir_frame->sequence = packet.sequence;
   impl_->depth_frame->sequence = packet.sequence;
 
-  Mat<Vec<float, 9> >
-      m(424, 512),
-      m_filtered(424, 512)
-  ;
-  Mat<unsigned char> m_max_edge_test(424, 512);
+  auto &m = impl_->measurements;
+  auto &m_filtered = impl_->filtered_measurements;
+  auto &m_max_edge_test = impl_->max_edge_test;
+  m.create(424, 512);
 
   float *m_ptr = (m.ptr(0, 0)->val);
 
@@ -902,6 +904,8 @@ void CpuDepthPacketProcessor::process(const DepthPacket &packet)
   // bilateral filtering
   if(impl_->enable_bilateral_filter)
   {
+    m_filtered.create(424, 512);
+    m_max_edge_test.create(424, 512);
     float *m_filtered_ptr = (m_filtered.ptr(0, 0)->val);
     unsigned char *m_max_edge_test_ptr = m_max_edge_test.ptr(0, 0);
 
@@ -924,7 +928,15 @@ void CpuDepthPacketProcessor::process(const DepthPacket &packet)
 
   if(impl_->enable_edge_filter)
   {
-    Mat<Vec<float, 3> > depth_ir_sum(424, 512);
+    auto &depth_ir_sum = impl_->depth_ir_sums;
+    depth_ir_sum.create(424, 512);
+    if (!impl_->enable_bilateral_filter)
+    {
+      // The bilateral pass normally writes this mask. If disabled, use the
+      // neutral (pass) mask rather than uninitialized or stale values.
+      m_max_edge_test.create(424, 512);
+      std::fill_n(m_max_edge_test.ptr(0, 0), 512 * 424, static_cast<unsigned char>(1));
+    }
     Vec<float, 3> *depth_ir_sum_ptr = depth_ir_sum.ptr(0, 0);
     unsigned char *m_max_edge_test_ptr = m_max_edge_test.ptr(0, 0);
 
@@ -953,7 +965,11 @@ void CpuDepthPacketProcessor::process(const DepthPacket &packet)
     for(int y = 0; y < 424; ++y)
       for(int x = 0; x < 512; ++x, m_ptr += 9)
       {
-        impl_->processPixelStage2(x, y, m_ptr + 0, m_ptr + 3, m_ptr + 6, out_ir.ptr(423 - y, x), out_depth.ptr(423 - y, x), 0);
+        float *depth = out_depth.ptr(423 - y, x);
+        impl_->processPixelStage2(x, y, m_ptr + 0, m_ptr + 3, m_ptr + 6, out_ir.ptr(423 - y, x), depth, 0);
+        // Range clipping is a configuration setting independent of edge filtering.
+        if (!std::isfinite(*depth) || *depth < impl_->params.min_depth || *depth > impl_->params.max_depth)
+          *depth = 0.0f;
       }
   }
 
