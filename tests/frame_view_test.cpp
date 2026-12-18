@@ -36,6 +36,12 @@ int main()
   Frame wrong(1, 1, 4);
   wrong.format = Frame::Float;
   if (convertFrame(wrong, Frame::Depth, image)) return 6;
+  Frame registered(512, 424, 4, nullptr, Frame::RGBX);
+  std::memset(registered.data, 0, registered.width * registered.height * 4);
+  registered.data[0] = 11; registered.data[1] = 22; registered.data[2] = 33;
+  if (convertFrame(registered, Frame::Color, image) ||
+      !convertFrame(registered, Frame::Color, image, true) || image.pixels[0] != 0x0b1621u ||
+      image.width != 512 || image.height != 424) return 10;
   Image sample;
   sample.width = 2;
   sample.height = 2;

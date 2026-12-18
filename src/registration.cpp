@@ -54,6 +54,16 @@ bool validFrame(const Frame *frame, size_t width, size_t height)
          frame->height == height && frame->bytes_per_pixel == 4;
 }
 
+// Legacy callers leave format Invalid; maintain the historical interpretation.
+bool depthFormat(const Frame &frame)
+{
+  return frame.format == Frame::Invalid || frame.format == Frame::Float;
+}
+bool colorFormat(const Frame &frame)
+{
+  return frame.format == Frame::Invalid || frame.format == Frame::BGRX || frame.format == Frame::RGBX;
+}
+
 // Round only after checking that the adjusted coordinate is representable
 // and inside the image. Casting NaN, infinity or a huge float to int is UB.
 int roundedPixel(float coordinate, int extent)
@@ -161,8 +171,13 @@ void RegistrationImpl::apply(const Frame *rgb, const Frame *depth, Frame *undist
   // Check if all frames are valid and have the correct size
   if (!validFrame(rgb, 1920, 1080) || !validFrame(depth, 512, 424) ||
       !validFrame(undistorted, 512, 424) || !validFrame(registered, 512, 424) ||
+      !colorFormat(*rgb) || !depthFormat(*depth) || rgb->status || depth->status ||
       (enable_filter && bigdepth && !validFrame(bigdepth, 1920, 1082)))
     return;
+
+  undistorted->format = Frame::Float;
+  registered->format = rgb->format == Frame::RGBX ? Frame::RGBX : Frame::BGRX;
+  if (enable_filter && bigdepth) bigdepth->format = Frame::Float;
 
   const float *depth_data = (float*)depth->data;
   const unsigned int *rgb_data = (unsigned int*)rgb->data;
@@ -308,8 +323,10 @@ void Registration::undistortDepth(const Frame *depth, Frame *undistorted) const
 void RegistrationImpl::undistortDepth(const Frame *depth, Frame *undistorted) const
 {
   // Check if all frames are valid and have the correct size
-  if (!validFrame(depth, 512, 424) || !validFrame(undistorted, 512, 424))
+  if (!validFrame(depth, 512, 424) || !validFrame(undistorted, 512, 424) ||
+      !depthFormat(*depth) || depth->status)
     return;
+  undistorted->format = Frame::Float;
 
   const float *depth_data = (float*)depth->data;
   float *undistorted_data = (float*)undistorted->data;
@@ -348,10 +365,16 @@ void RegistrationImpl::getPointXYZRGB (const Frame* undistorted, const Frame* re
 {
   getPointXYZ(undistorted, r, c, x, y, z);
 
-  if (!std::isfinite(z) || !validFrame(registered, 512, 424))
+  if (!std::isfinite(z) || !validFrame(registered, 512, 424) ||
+      !colorFormat(*registered) || registered->status)
     rgb = 0;
   else
-    std::memcpy(&rgb, registered->data + (512 * r + c) * sizeof(float), sizeof(rgb));
+  {
+    unsigned char pixel[4];
+    std::memcpy(pixel, registered->data + (512 * r + c) * sizeof(float), sizeof(pixel));
+    if (registered->format == Frame::RGBX) std::swap(pixel[0], pixel[2]);
+    std::memcpy(&rgb, pixel, sizeof(rgb));
+  }
 }
 
 void Registration::getPointXYZ(const Frame *undistorted, int r, int c, float &x, float &y, float &z) const
@@ -362,7 +385,7 @@ void Registration::getPointXYZ(const Frame *undistorted, int r, int c, float &x,
 void RegistrationImpl::getPointXYZ (const Frame *undistorted, int r, int c, float &x, float &y, float &z) const
 {
   const float bad_point = std::numeric_limits<float>::quiet_NaN();
-  if (!validFrame(undistorted, 512, 424) || r < 0 || r >= 424 ||
+  if (!validFrame(undistorted, 512, 424) || !depthFormat(*undistorted) || undistorted->status || r < 0 || r >= 424 ||
       c < 0 || c >= 512 || !std::isfinite(depth.fx) || !std::isfinite(depth.fy) ||
       depth.fx == 0.0f || depth.fy == 0.0f)
   {

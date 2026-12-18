@@ -84,6 +84,8 @@ class LIBFREENECT2_API Frame
    * @throws std::bad_alloc If the owned allocation fails.
    */
   Frame(size_t width, size_t height, size_t bytes_per_pixel, unsigned char *data_ = NULL);
+  /** Construct an owned or caller-backed frame with an explicit pixel format. */
+  Frame(size_t width, size_t height, size_t bytes_per_pixel, unsigned char *data_, Format format_);
   virtual ~Frame();
 
   protected:

@@ -17,14 +17,15 @@ struct Image
 };
 
 inline bool convertFrame(const libfreenect2::Frame &frame, libfreenect2::Frame::Type type,
-                         Image &out)
+                         Image &out, bool registered = false)
 {
   using libfreenect2::Frame;
   const bool color = type == Frame::Color;
   if (!color && type != Frame::Ir && type != Frame::Depth)
     return false;
-  const int width = color ? 1920 : 512;
-  const int height = color ? 1080 : 424;
+  if (registered && !color) return false;
+  const int width = color && !registered ? 1920 : 512;
+  const int height = color && !registered ? 1080 : 424;
   if (!frame.data || frame.status != 0 ||
       frame.width != static_cast<size_t>(width) || frame.height != static_cast<size_t>(height) ||
       frame.bytes_per_pixel != 4 ||

@@ -65,6 +65,12 @@ Frame::Frame(size_t width, size_t height, size_t bytes_per_pixel, unsigned char 
   data = reinterpret_cast<unsigned char *>(aligned);
 }
 
+Frame::Frame(size_t width, size_t height, size_t bytes_per_pixel, unsigned char *data_, Format format_) :
+  Frame(width, height, bytes_per_pixel, data_)
+{
+  format = format_;
+}
+
 Frame::~Frame()
 {
   delete[] rawdata;

@@ -7,7 +7,7 @@
 3. Make sure its USB driver is configured for libfreenect2 (see the repository's Windows driver setup instructions).
 4. Open `KinectV2Viewer.exe`. Select a detected serial number or **First available**, then select **Start**.
 5. Use **Refresh** when idle to discover newly connected sensors. Use **Stop** before unplugging when possible.
-6. Select **Save snapshot** to export the color image, depth preview or infrared preview as BMP. Depth and IR snapshots contain display intensities, not calibrated raw measurements.
+6. Select **Save snapshot** to export the color image, depth preview, infrared preview or registered color as BMP. Depth and IR snapshots contain display intensities, not calibrated raw measurements.
 
 The viewer uses CPU decoding. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
 

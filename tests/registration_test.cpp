@@ -75,6 +75,23 @@ int main()
   Registration invalid(ir, color);
   invalid.apply(&rgb, &depth, &undistorted, &registered, false, nullptr, map.data());
   if (std::any_of(map.begin(), map.end(), [](int n) { return n != -1; })) return 14;
+  // Explicit typed frames and color byte order, without breaking legacy callers.
+  Frame typed(512, 424, 4, depth.data, Frame::Float);
+  if (typed.format != Frame::Float || typed.data != depth.data) return 15;
+  rgb.format = Frame::RGBX;
+  color.cx = color.cy = 0.0f;
+  Registration typed_registration(ir, color);
+  typed_registration.apply(&rgb, &typed, &undistorted, &registered, true, &big, map.data());
+  if (registered.format != Frame::RGBX || undistorted.format != Frame::Float || big.format != Frame::Float) return 16;
+  typed_registration.getPointXYZRGB(&undistorted, &registered, 0, 3, x, y, z, packed);
+  const auto *pixel = reinterpret_cast<const unsigned char*>(&packed);
+  if (z != 1.0f || pixel[0] != 0x12 || pixel[1] != 0x34 || pixel[2] != 0x56) return 17;
+  typed.format = Frame::BGRX;
+  registered_data[3] = 0xdeadbeefu;
+  typed_registration.apply(&rgb, &typed, &undistorted, &registered);
+  if (registered_data[3] != 0xdeadbeefu) return 18;
+  typed_registration.getPointXYZ(&typed, 0, 3, x, y, z);
+  if (!std::isnan(z)) return 19;
   std::cout << "Registration bounds and invalid depth regression passed\n";
   return 0;
 }

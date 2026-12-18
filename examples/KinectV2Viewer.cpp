@@ -7,6 +7,7 @@
 #include <libfreenect2/libfreenect2.hpp>
 #include <libfreenect2/frame_listener_impl.h>
 #include <libfreenect2/packet_pipeline.h>
+#include <libfreenect2/registration.h>
 #include "frame_view.h"
 #include "snapshot_bmp.h"
 #include <array>
@@ -36,12 +37,13 @@ constexpr int device_id = 104;
 constexpr UINT snapshot_color_id = 201;
 constexpr UINT snapshot_depth_id = 202;
 constexpr UINT snapshot_ir_id = 203;
+constexpr UINT snapshot_registered_id = 204;
 constexpr int preview_top = 96;
 constexpr UINT_PTR refresh_timer = 1;
 
 struct Preview
 {
-  std::array<Image, 3> images;
+  std::array<Image, 4> images;
   unsigned fps = 0;
 };
 
@@ -152,6 +154,13 @@ private:
       setStatus(stop_ ? "Stopped." : "Unable to start streams.");
       return;
     }
+    // Use the sensor's factory registration parameters. Scratch buffers are
+    // reused for the entire capture session to avoid per-frame allocations.
+    Registration registration(device->getIrCameraParams(), device->getColorCameraParams());
+    Frame undistorted(512, 424, 4, nullptr, Frame::Float);
+    Frame registered(512, 424, 4, nullptr, Frame::BGRX);
+    Frame bigdepth(1920, 1082, 4, nullptr, Frame::Float);
+    std::vector<int> color_map(512 * 424);
     const std::string streaming = "Kinect " + serial + " | CPU decoding";
     setStatus(streaming);
     auto last_frame = Clock::now();
@@ -185,6 +194,12 @@ private:
         const auto found = frames.find(types[i]);
         if (found != frames.end() && found->second)
           convertFrame(*found->second, types[i], preview->images[i]);
+      }
+      if (!preview->images[0].pixels.empty() && !preview->images[1].pixels.empty())
+      {
+        registration.apply(frames.at(Frame::Color), frames.at(Frame::Depth), &undistorted,
+                           &registered, true, &bigdepth, color_map.data());
+        convertFrame(registered, Frame::Color, preview->images[3], true);
       }
       last_frame = Clock::now();
       ++frame_count;
@@ -304,8 +319,8 @@ void saveSnapshot(HWND hwnd, const Window &state)
   if (!preview) return;
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
-  const char *labels[] = {"Color image", "Depth preview", "Infrared preview"};
-  for (unsigned i = 0; i < 3; ++i)
+  const char *labels[] = {"Color image", "Depth preview", "Infrared preview", "Registered color"};
+  for (unsigned i = 0; i < preview->images.size(); ++i)
     AppendMenuA(menu, MF_STRING | (preview->images[i].pixels.empty() ? MF_GRAYED : MF_ENABLED),
                 snapshot_color_id + i, labels[i]);
   RECT anchor{};
@@ -313,9 +328,9 @@ void saveSnapshot(HWND hwnd, const Window &state)
   const UINT selection = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY,
                                         anchor.left, anchor.bottom, 0, hwnd, nullptr);
   DestroyMenu(menu);
-  if (selection < snapshot_color_id || selection > snapshot_ir_id) return;
+  if (selection < snapshot_color_id || selection > snapshot_registered_id) return;
   const size_t index = selection - snapshot_color_id;
-  const wchar_t *defaults[] = {L"kinect-color.bmp", L"kinect-depth-preview.bmp", L"kinect-infrared-preview.bmp"};
+  const wchar_t *defaults[] = {L"kinect-color.bmp", L"kinect-depth-preview.bmp", L"kinect-infrared-preview.bmp", L"kinect-registered.bmp"};
   wchar_t path[32768]{};
   std::wcsncpy(path, defaults[index], sizeof(path) / sizeof(path[0]) - 1);
   OPENFILENAMEW dialog{};
@@ -449,10 +464,11 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       FillRect(target, &canvas, background);
       DeleteObject(background);
       SelectObject(target, GetStockObject(DEFAULT_GUI_FONT));
-      const LONG split = static_cast<LONG>(width * 0.58);
+      const LONG split = width / 2;
       const LONG middle = preview_top + (height - preview_top) / 2;
       const auto *p = state->preview.get();
-      panel(target, RECT{10, preview_top, split - 5, height - 10}, "Color | 1920 x 1080", p ? &p->images[0] : nullptr);
+      panel(target, RECT{10, preview_top, split - 5, middle - 5}, "Color | 1920 x 1080", p ? &p->images[0] : nullptr);
+      panel(target, RECT{10, middle + 5, split - 5, height - 10}, "Registered color | 512 x 424", p ? &p->images[3] : nullptr);
       panel(target, RECT{split + 5, preview_top, width - 10, middle - 5}, "Depth | 512 x 424 | 0.5-4.5 m", p ? &p->images[1] : nullptr);
       panel(target, RECT{split + 5, middle + 5, width - 10, height - 10}, "Infrared | 512 x 424", p ? &p->images[2] : nullptr);
       if (previous)
