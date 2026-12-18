@@ -7,7 +7,7 @@
 3. Make sure its USB driver is configured for libfreenect2 (see the repository's Windows driver setup instructions).
 4. Open `KinectV2Viewer.exe`. Select a detected serial number or **First available**, then select **Start**.
 5. Use **Refresh** when idle to discover newly connected sensors. Use **Stop** before unplugging when possible.
-6. Select **Save snapshot** to export the color image, depth preview, infrared preview or registered color as BMP. Depth and IR snapshots contain display intensities, not calibrated raw measurements.
+6. Select **Save snapshot** to export the color image, depth preview, infrared preview or registered color as BMP. Depth and IR BMP snapshots contain display intensities. The same menu exports decoded depth and factory-undistorted depth as lossless 32-bit float PFM files (millimeters, little-endian, bottom row first) or a colored binary PLY point cloud (XYZ in meters with RGB; +X right, +Y down, +Z forward in the depth-camera frame). PLY contains finite valid depth points, including black points when no color was registered; it is a single frame, not a fused mesh. Open PLY in a compatible 3D viewer such as CloudCompare or MeshLab.
 
 The viewer offers CPU and any compiled OpenCL/CUDA depth backends. A selected backend must initialize successfully; if not, select CPU. OpenGL remains a Protonect-only option for now. Run `Protonect.exe --list-pipelines` to list compiled backends (not runtime GPU availability); `dump` is library-only and is not a viewer selection. See `licenses/CREDITS.md` for provenance. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
 

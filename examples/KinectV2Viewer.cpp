@@ -10,6 +10,7 @@
 #include <libfreenect2/registration.h>
 #include "frame_view.h"
 #include "snapshot_bmp.h"
+#include "data_export.h"
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -38,6 +39,9 @@ constexpr UINT snapshot_color_id = 201;
 constexpr UINT snapshot_depth_id = 202;
 constexpr UINT snapshot_ir_id = 203;
 constexpr UINT snapshot_registered_id = 204;
+constexpr UINT snapshot_raw_depth_id = 205;
+constexpr UINT snapshot_undistorted_id = 206;
+constexpr UINT snapshot_cloud_id = 207;
 constexpr int backend_id = 105;
 constexpr int preview_top = 132;
 constexpr UINT_PTR refresh_timer = 1;
@@ -45,6 +49,10 @@ constexpr UINT_PTR refresh_timer = 1;
 struct Preview
 {
   std::array<Image, 4> images;
+  std::vector<float> raw_depth;
+  std::vector<float> undistorted_depth;
+  Freenect2Device::IrCameraParams ir{};
+  Freenect2Device::ColorCameraParams color{};
   unsigned fps = 0;
   uint64_t frame_sets = 0;
   uint64_t invalid_frames = 0;
@@ -174,7 +182,9 @@ private:
     }
     // Use the sensor's factory registration parameters. Scratch buffers are
     // reused for the entire capture session to avoid per-frame allocations.
-    Registration registration(device->getIrCameraParams(), device->getColorCameraParams());
+    const auto ir_params = device->getIrCameraParams();
+    const auto color_params = device->getColorCameraParams();
+    Registration registration(ir_params, color_params);
     Frame undistorted(512, 424, 4, nullptr, Frame::Float);
     Frame registered(512, 424, 4, nullptr, Frame::BGRX);
     Frame bigdepth(1920, 1082, 4, nullptr, Frame::Float);
@@ -216,11 +226,19 @@ private:
             !convertFrame(*found->second, types[i], preview->images[i]))
           ++invalid_frames;
       }
+      // Preserve the decoded depth samples before the listener releases them.
+      if (!preview->images[1].pixels.empty())
+        copyDepth(*frames.at(Frame::Depth), preview->raw_depth);
       if (!preview->images[0].pixels.empty() && !preview->images[1].pixels.empty())
       {
         registration.apply(frames.at(Frame::Color), frames.at(Frame::Depth), &undistorted,
                            &registered, true, &bigdepth, color_map.data());
-        convertFrame(registered, Frame::Color, preview->images[3], true);
+        if (convertFrame(registered, Frame::Color, preview->images[3], true))
+        {
+          copyDepth(undistorted, preview->undistorted_depth);
+          preview->ir = ir_params;
+          preview->color = color_params;
+        }
       }
       last_frame = Clock::now();
       ++frame_count;
@@ -356,36 +374,54 @@ void saveSnapshot(HWND hwnd, const Window &state)
   for (unsigned i = 0; i < preview->images.size(); ++i)
     AppendMenuA(menu, MF_STRING | (preview->images[i].pixels.empty() ? MF_GRAYED : MF_ENABLED),
                 snapshot_color_id + i, labels[i]);
+  AppendMenuA(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuA(menu, MF_STRING | (preview->raw_depth.empty() ? MF_GRAYED : MF_ENABLED),
+              snapshot_raw_depth_id, "Depth data (float PFM)");
+  AppendMenuA(menu, MF_STRING | (preview->undistorted_depth.empty() ? MF_GRAYED : MF_ENABLED),
+              snapshot_undistorted_id, "Undistorted depth (float PFM)");
+  AppendMenuA(menu, MF_STRING | (preview->undistorted_depth.empty() ? MF_GRAYED : MF_ENABLED),
+              snapshot_cloud_id, "Colored point cloud (PLY)");
   RECT anchor{};
   GetWindowRect(state.save, &anchor);
   const UINT selection = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY,
                                         anchor.left, anchor.bottom, 0, hwnd, nullptr);
   DestroyMenu(menu);
-  if (selection < snapshot_color_id || selection > snapshot_registered_id) return;
+  if (selection < snapshot_color_id || selection > snapshot_cloud_id) return;
   const size_t index = selection - snapshot_color_id;
-  const wchar_t *defaults[] = {L"kinect-color.bmp", L"kinect-depth-preview.bmp", L"kinect-infrared-preview.bmp", L"kinect-registered.bmp"};
+  const wchar_t *defaults[] = {L"kinect-color.bmp", L"kinect-depth-preview.bmp", L"kinect-infrared-preview.bmp", L"kinect-registered.bmp", L"kinect-depth-mm.pfm", L"kinect-undistorted-mm.pfm", L"kinect-cloud.ply"};
   wchar_t path[32768]{};
   std::wcsncpy(path, defaults[index], sizeof(path) / sizeof(path[0]) - 1);
   OPENFILENAMEW dialog{};
   dialog.lStructSize = sizeof(dialog);
   dialog.hwndOwner = hwnd;
-  dialog.lpstrFilter = L"Bitmap image (*.bmp)\0*.bmp\0\0";
+  const bool pfm = selection == snapshot_raw_depth_id || selection == snapshot_undistorted_id;
+  const bool ply = selection == snapshot_cloud_id;
+  dialog.lpstrFilter = pfm ? L"Float depth map (*.pfm)\0*.pfm\0\0" :
+      ply ? L"Point cloud (*.ply)\0*.ply\0\0" : L"Bitmap image (*.bmp)\0*.bmp\0\0";
   dialog.lpstrFile = path;
   dialog.nMaxFile = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
-  dialog.lpstrDefExt = L"bmp";
+  dialog.lpstrDefExt = pfm ? L"pfm" : ply ? L"ply" : L"bmp";
   dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   if (!GetSaveFileNameW(&dialog)) return;
   try
   {
     std::ofstream output(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
-    const bool written = output && writeBmp(output, preview->images[index]);
+    bool written = false;
+    if (output)
+    {
+      if (selection == snapshot_raw_depth_id) written = writeDepthPfm(output, preview->raw_depth);
+      else if (selection == snapshot_undistorted_id) written = writeDepthPfm(output, preview->undistorted_depth);
+      else if (ply) written = writePointCloudPly(output, preview->undistorted_depth,
+                                                 preview->images[3], preview->ir, preview->color);
+      else written = writeBmp(output, preview->images[index]);
+    }
     output.close();
     if (!written || !output)
-      MessageBoxA(hwnd, "Could not save the image.", "Snapshot", MB_OK | MB_ICONERROR);
+      MessageBoxA(hwnd, "Could not save the selected data.", "Snapshot", MB_OK | MB_ICONERROR);
   }
   catch (...)
   {
-    MessageBoxA(hwnd, "Could not save the image.", "Snapshot", MB_OK | MB_ICONERROR);
+    MessageBoxA(hwnd, "Could not save the selected data.", "Snapshot", MB_OK | MB_ICONERROR);
   }
 }
 

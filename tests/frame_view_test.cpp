@@ -1,5 +1,6 @@
 #include "frame_view.h"
 #include "snapshot_bmp.h"
+#include "data_export.h"
 #include <sstream>
 #include <limits>
 #include <iostream>
@@ -61,6 +62,68 @@ int main()
   sample.pixels.pop_back();
   std::ostringstream invalid;
   if (writeBmp(invalid, sample) || !invalid.str().empty()) return 9;
-  std::cout << "Portable viewer pixel conversions and snapshot encoding passed\n";
+  // Depth exports preserve binary32 samples, including invalid values.
+  Frame raw(depth_width, depth_height, 4, nullptr, Frame::Float);
+  std::memset(raw.data, 0, depth_pixels * 4);
+  std::vector<float> samples(depth_pixels, 0.0f);
+  samples[0] = 1000.0f;
+  samples[1] = std::numeric_limits<float>::quiet_NaN();
+  samples[2] = -12.5f;
+  samples[3] = std::numeric_limits<float>::infinity();
+  samples[depth_pixels - depth_width] = 42.5f;
+  std::memcpy(raw.data, samples.data(), depth_pixels * 4);
+  std::vector<float> copied;
+  if (!copyDepth(raw, copied) || std::memcmp(copied.data(), samples.data(), depth_pixels * 4)) return 11;
+  raw.status = 1;
+  if (copyDepth(raw, copied)) return 12;
+  const auto readLE = [](const std::string &bytes, size_t offset) {
+    uint32_t bits = 0;
+    for (unsigned i = 0; i < 4; ++i)
+      bits |= uint32_t(static_cast<unsigned char>(bytes[offset+i])) << (8*i);
+    float f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+  };
+  std::ostringstream pfm(std::ios::binary | std::ios::out);
+  if (!writeDepthPfm(pfm, copied)) return 13;
+  auto data = pfm.str();
+  const std::string pfm_header = "Pf\n512 424\n-1.0\n";
+  const size_t top_row = pfm_header.size() + size_t(depth_height - 1) * depth_width * 4;
+  if (data.compare(0, pfm_header.size(), pfm_header) != 0 ||
+      data.size() != pfm_header.size() + depth_pixels * 4 ||
+      readLE(data, pfm_header.size()) != 42.5f ||
+      readLE(data, top_row) != 1000.0f ||
+      !std::isnan(readLE(data, top_row + 4)) ||
+      readLE(data, top_row + 8) != -12.5f ||
+      !std::isinf(readLE(data, top_row + 12))) return 14;
+  std::ostringstream malformed;
+  if (writeDepthPfm(malformed, {1.0f}) || !malformed.str().empty()) return 15;
+
+  // Only two valid depth samples in camera coordinates; color comes from the
+  // registered image's normalized RGB value.
+  libfreenect2::Freenect2Device::IrCameraParams intrinsics{};
+  intrinsics.fx = intrinsics.fy = 100.0f;
+  intrinsics.cx = intrinsics.cy = 0.5f;
+  libfreenect2::Freenect2Device::ColorCameraParams color_params{};
+  color_params.fx = color_params.fy = color_params.shift_d = 1.0f;
+  Image rgb;
+  rgb.width = depth_width; rgb.height = depth_height;
+  rgb.pixels.resize(depth_pixels, 0x112233u);
+  std::ostringstream ply(std::ios::binary | std::ios::out);
+  if (!writePointCloudPly(ply, copied, rgb, intrinsics, color_params)) return 16;
+  data = ply.str();
+  const auto payload = data.find("end_header\n");
+  if (payload == std::string::npos || data.find("element vertex 2\n") == std::string::npos) return 17;
+  const size_t first = payload + std::strlen("end_header\n");
+  if (data.size() != first + 2 * 15 || readLE(data, first) != 0.0f ||
+      readLE(data, first + 4) != 0.0f || readLE(data, first + 8) != 1.0f ||
+      static_cast<unsigned char>(data[first+12]) != 0x11 ||
+      static_cast<unsigned char>(data[first+13]) != 0x22 ||
+      static_cast<unsigned char>(data[first+14]) != 0x33 ||
+      std::fabs(readLE(data, first+15+8) - 0.0425f) > 1e-6f) return 18;
+  intrinsics.fx = 0;
+  if (writePointCloudPly(malformed, copied, rgb, intrinsics, color_params) ||
+      !malformed.str().empty()) return 19;
+  std::cout << "Portable viewer conversions, BMP, lossless depth PFM and metric PLY passed\n";
   return 0;
 }
