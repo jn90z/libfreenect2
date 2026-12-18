@@ -17,6 +17,8 @@ hardware or clean-PC test as passed without evidence from that configuration.
   extracted audit matches the packaged report and rejects a missing libusb.
 - [ ] Protonect pipeline enumeration/help and KinectV2Viewer self-test succeed
   directly from the extracted package with build/vcpkg paths removed.
+- [ ] Hidden-window viewer smoke test plays a synthetic recording, steps both
+  directions, changes preview modes, exits cleanly and leaves the package unchanged.
 - [ ] Record the candidate commit, Actions run, artifact ID, package size and
   digest. Preserve dependency versions and licensing notices.
 

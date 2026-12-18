@@ -509,6 +509,7 @@ struct Window
   std::shared_ptr<const Preview> preview;
   std::string status_text;
   bool closing = false;
+  bool self_test = false; // skip preferences and USB discovery in UI smoke mode
 };
 
 // Do not depend on the launch directory or registry: settings travel with the
@@ -1081,7 +1082,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       EnableWindow(state->stop, FALSE);
       EnableWindow(state->save, FALSE);
       if (!SetTimer(hwnd, refresh_timer, 33, nullptr)) return -1;
-      state->sensor.refresh();
+      if (!state->self_test) state->sensor.refresh();
       update(hwnd, *state);
       return 0;
     }
@@ -1283,6 +1284,104 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
   }
   return DefWindowProcA(hwnd, message, wparam, lparam);
 }
+
+// End-to-end smoke test of the actual Window, worker and playback controls.
+// It never opens a USB device or changes portable settings. Keep the fixture
+// in a unique temporary file, and join the worker before deleting the file.
+int runUiSelfTest(HWND hwnd, Window &state)
+{
+  struct Fixture
+  {
+    SensorWorker &sensor;
+    wchar_t path[MAX_PATH]{};
+    ~Fixture()
+    {
+      sensor.stop();
+      sensor.join();
+      if (path[0]) DeleteFileW(path);
+    }
+  } fixture{state.sensor};
+  wchar_t directory[MAX_PATH]{};
+  const DWORD length = GetTempPathW(MAX_PATH, directory);
+  if (!length || length >= MAX_PATH || !GetTempFileNameW(directory, L"k2v", 0, fixture.path)) return 10;
+  {
+    std::ofstream out(std::filesystem::path(fixture.path), std::ios::binary | std::ios::trunc);
+    recording::FrameSet frames;
+    std::memset(frames.color.data, 0x40, recording::color_bytes);
+    std::memset(frames.ir.data, 0, recording::depth_bytes);
+    Freenect2Device::IrCameraParams ir{};
+    ir.fx = ir.fy = 365.0f;
+    ir.cx = 255.5f; ir.cy = 211.5f;
+    Freenect2Device::ColorCameraParams color{};
+    color.fx = color.fy = 1000.0f;
+    color.cx = 960.0f; color.cy = 540.0f; color.shift_d = 1.0f;
+    recording::Codec codec;
+    uint64_t stored = 0;
+    if (!recording::writeHeader(out, ir, color, recording::Version::v2)) return 11;
+    for (unsigned frame = 1; frame <= 2; ++frame)
+    {
+      const float depth = frame * 1000.0f;
+      for (size_t i = 0; i < depth_pixels; ++i)
+        std::memcpy(frames.depth.data + i * sizeof(depth), &depth, sizeof(depth));
+      frames.depth.sequence = frames.ir.sequence = frames.color.sequence = frame;
+      if (!recording::writeCompressedSet(out, codec, 0, frames.color, frames.depth, frames.ir, stored)) return 12;
+    }
+    if (!recording::finish(out)) return 13;
+    out.close();
+    if (!out) return 13;
+  }
+
+  const auto waitFor = [&](auto predicate) {
+    const auto deadline = Clock::now() + std::chrono::seconds(10);
+    while (Clock::now() < deadline)
+    {
+      MSG message{};
+      while (PeekMessageA(&message, nullptr, 0, 0, PM_REMOVE))
+      {
+        if (message.message == WM_QUIT) return predicate();
+        TranslateMessage(&message);
+        DispatchMessageA(&message);
+      }
+      if (predicate()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+  };
+  const auto atFrame = [&](size_t index, float depth) {
+    const auto snapshot = state.sensor.snapshot();
+    return snapshot.playback.has_frame && snapshot.playback.current == index &&
+        !snapshot.playback.requested && state.preview == snapshot.preview &&
+        state.preview && state.preview->raw_depth.size() == depth_pixels &&
+        state.preview->raw_depth[0] == depth &&
+        SendMessageA(state.timeline, TBM_GETPOS, 0, 0) == static_cast<LRESULT>(index);
+  };
+  const auto click = [&](HWND control, int id) {
+    SendMessageA(hwnd, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), reinterpret_cast<LPARAM>(control));
+  };
+
+  if (!IsWindowEnabled(state.replay) || IsWindowEnabled(state.save) ||
+      IsWindowEnabled(state.timeline)) return 14;
+  state.sensor.replay(std::filesystem::path(fixture.path));
+  if (!waitFor([&]{ return atFrame(1, 2000.0f); })) return 15;
+  if (!IsWindowEnabled(state.previous) || IsWindowEnabled(state.next) ||
+      !IsWindowEnabled(state.save) || !IsWindowEnabled(state.measure_toggle)) return 16;
+  click(state.previous, previous_id);
+  if (!waitFor([&]{ return atFrame(0, 1000.0f); })) return 17;
+  if (!IsWindowEnabled(state.next) || IsWindowEnabled(state.previous)) return 18;
+  click(state.next, next_id);
+  if (!waitFor([&]{ return atFrame(1, 2000.0f); })) return 19;
+  click(state.cloud_toggle, cloud_id);
+  if (!state.cloud_mode) return 20;
+  click(state.cloud_toggle, cloud_id);
+  if (state.cloud_mode) return 21;
+  click(state.measure_toggle, measure_id);
+  if (!state.measurement || !state.measurement_preview) return 22;
+  click(state.measure_toggle, measure_id);
+  if (state.measurement || state.measurement_preview) return 23;
+  SendMessageA(hwnd, WM_CLOSE, 0, 0);
+  if (!waitFor([&]{ return !IsWindow(hwnd) && !state.sensor.running(); })) return 24;
+  return 0;
+}
 } // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR command, int show)
@@ -1303,6 +1402,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR command, int show)
     std::istringstream input(encoded.str(), std::ios::binary);
     return codec.readBlock(input, frame.data, recording::depth_bytes) ? 0 : 3;
   }
+  const bool ui_self_test = command && std::strcmp(command, "--ui-self-test") == 0;
   INITCOMMONCONTROLSEX controls{sizeof(INITCOMMONCONTROLSEX), ICC_BAR_CLASSES};
   if (!InitCommonControlsEx(&controls)) return 1;
   SetProcessDPIAware();
@@ -1314,19 +1414,31 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR command, int show)
   wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
   if (!RegisterClassA(&wc)) return 1;
   Window state;
-  loadViewerPreferences(state);
+  state.self_test = ui_self_test;
+  if (!ui_self_test) loadViewerPreferences(state);
   HWND hwnd = CreateWindowA(wc.lpszClassName, "Kinect v2 Viewer", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
       CW_USEDEFAULT, CW_USEDEFAULT, 1200, 770, nullptr, nullptr, instance, &state);
   if (!hwnd) return 1;
+  if (ui_self_test)
+  {
+    int result = 25;
+    try { result = runUiSelfTest(hwnd, state); }
+    catch (...) { /* return a deterministic failure instead of a crash dialog */ }
+    state.sensor.stop();
+    state.sensor.join();
+    if (IsWindow(hwnd)) DestroyWindow(hwnd);
+    return result;
+  }
   ShowWindow(hwnd, show);
   UpdateWindow(hwnd);
   MSG message{};
-  while (GetMessageA(&message, nullptr, 0, 0) > 0)
+  BOOL result;
+  while ((result = GetMessageA(&message, nullptr, 0, 0)) > 0)
   {
     TranslateMessage(&message);
     DispatchMessageA(&message);
   }
   state.sensor.stop();
   state.sensor.join();
-  return static_cast<int>(message.wParam);
+  return result == -1 ? 1 : static_cast<int>(message.wParam);
 }

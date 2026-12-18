@@ -146,8 +146,19 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Pipeline enumeration failed' }
             & ./Protonect.exe --help
             if ($LASTEXITCODE -ne 0) { throw 'Protonect help failed' }
-            $viewer = Start-Process -FilePath "$root/KinectV2Viewer.exe" -ArgumentList '--self-test' -WorkingDirectory $root -Wait -PassThru
-            if ($viewer.ExitCode -ne 0) { throw "KinectV2Viewer smoke test failed: $($viewer.ExitCode)" }
+            foreach ($mode in @('--self-test','--ui-self-test')) {
+              $viewer = Start-Process -FilePath "$root/KinectV2Viewer.exe" -ArgumentList $mode -WorkingDirectory $root -PassThru
+              try {
+                if (!$viewer.WaitForExit(45000)) {
+                  $viewer.Kill()
+                  $viewer.WaitForExit()
+                  throw "KinectV2Viewer $mode timed out"
+                }
+                if ($viewer.ExitCode -ne 0) { throw "KinectV2Viewer $mode failed: $($viewer.ExitCode)" }
+                Write-Host "KinectV2Viewer $mode passed"
+              } finally { $viewer.Dispose() }
+            }
+            & $verify -PackageRoot $root
           } finally { Pop-Location }
       - uses: actions/upload-artifact@v4
         with:

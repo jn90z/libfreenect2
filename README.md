@@ -173,7 +173,7 @@ The pipeline list indicates compiled support, not GPU readiness. Explicitly sele
 - Configure modern CMake, compile and run hardware-independent regression tests, including concurrent frame ownership and bounded-buffer stress testing.
 - Install the Windows build into a staging directory, collect runtime and dependency libraries and notices.
 - Audit x64 binary imports against bundled DLLs and allowed Windows components; include the report in the manifest.
-- Extract the exact ZIP, verify inventory and SHA-256 hashes, exercise corruption/missing-file and unresolved-import rejection, and run executable smoke tests from the extracted folder with vcpkg/build paths removed.
+- Extract the exact ZIP, verify inventory and SHA-256 hashes, exercise corruption/missing-file and unresolved-import rejection, and run executable smoke tests (including the actual hidden viewer window, worker playback, stepping, mode switches and shutdown using a synthetic recording) from the extracted folder with vcpkg/build paths removed.
 - Publish a compressed portable artifact with a manifest and dependency inventory.
 
 The build runner already has Windows system components; successful smoke tests are not a substitute for testing on a clean PC with a physical sensor.

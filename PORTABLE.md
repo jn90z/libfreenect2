@@ -39,7 +39,7 @@ No application installer is required. Library dependencies (including Zstandard)
 
 See [the repository README](https://github.com/jn90z/libfreenect2/blob/modernization/portable-kinect-v2/README.md) for USB driver setup and source-build instructions.
 
-This is a development preview: CI verifies compilation, hardware-independent tests and executable loading, but physical Kinect v2 and clean-system testing remain pending.
+This is a development preview: CI verifies compilation, hardware-independent tests, executable loading and a hidden-window playback/controls smoke test, but physical Kinect v2 and clean-system testing remain pending. For an optional no-sensor diagnostic, run `Start-Process .\KinectV2Viewer.exe -ArgumentList '--ui-self-test' -Wait -PassThru` in PowerShell and check `ExitCode` (0 means pass). This mode uses a temporary synthetic recording, does not enumerate USB or load/save preferences, and does not claim to verify visible rendering or hardware.
 
 Source, driver documentation and issue reporting: https://github.com/jn90z/libfreenect2/tree/modernization/portable-kinect-v2
 
