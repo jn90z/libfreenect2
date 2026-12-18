@@ -14,3 +14,7 @@ Compared the Windows modernization branch (7ec9461) with [hbmartin/libfreenect2-
 | Metal and CUDA | Evaluate platform-specific backends independently; do not force Apple-only dependencies into Windows portable builds. |
 
 The typed-frame API and output format handling are inspired by the fork's 0.4 migration documentation and registration implementation, adapted to preserve our existing bounds fixes and legacy Invalid-format callers. Existing OpenKinect licensing remains unchanged. The native viewer now uses factory registration and reuses scratch buffers; no new GUI dependencies are required. Physical camera validation remains pending.
+
+## Backend discovery and attribution
+
+Added a hardware-free compiled pipeline list and strict explicit selection inspired by the [fork's pipeline API](https://github.com/hbmartin/libfreenect2-metal/blob/600cef5283121fe37f166423c0e11c7e8a184309/include/libfreenect2/packet_pipeline.h). Initialization health is checked before streams start, not claimed as proof of runtime decoding. OpenGL can exit during context initialization and remains restricted to Protonect; the native viewer does not probe it. See [CREDITS](../CREDITS.md).

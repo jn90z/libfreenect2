@@ -2,11 +2,13 @@
 
 ## Modernization branch: Windows portable viewer
 
+See [credits and provenance](CREDITS.md) for original and related project acknowledgments.
+
 See the [modernization audit](doc/modernization-audit.md) for the comparison with the newer libfreenect2-metal fork and integration priorities.
 
 The development branch uses C++17, CMake and current dependency packages. Windows x64 and Linux builds and hardware-independent regression tests run in [GitHub Actions](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml).
 
-For Windows, download the `KinectV2-preview-x64` artifact from a successful build, extract both the Actions artifact and its contained ZIP, and launch `KinectV2Viewer.exe`. Use **Refresh** to discover sensors, choose a serial number or **First available**, and click **Start** to view color, depth, infrared and factory-registered color streams. Use **Save snapshot** to save a displayed stream as a BMP image (depth and infrared are visualization intensities, not raw measurements). Click **Stop** before unplugging when possible. The display uses the CPU pipeline and shows synchronized frame rate; `Protonect.exe` remains available for advanced pipeline options and troubleshooting.
+For Windows, download the `KinectV2-preview-x64` artifact from a successful build, extract both the Actions artifact and its contained ZIP, and launch `KinectV2Viewer.exe`. Use **Refresh** to discover sensors, choose a serial number or **First available**, and click **Start** to view color, depth, infrared and factory-registered color streams. Use **Save snapshot** to save a displayed stream as a BMP image (depth and infrared are visualization intensities, not raw measurements). Click **Stop** before unplugging when possible. The viewer defaults to CPU depth decoding and lists compiled worker-compatible GPU backends, shows firmware, frame-set rate and rejected/missing frames; `Protonect.exe` remains available for advanced pipeline options and troubleshooting.
 
 The application does not install a system USB driver. A powered Kinect v2, compatible USB 3 controller and correctly configured USB driver are still required; the portable ZIP also includes the app-local Visual C++ redistributable DLLs. A clean Windows 10/11 installation with a configured USB driver still needs validation. Physical camera operation has not yet been verified for this modernization branch. See the driver setup guidance below.
 

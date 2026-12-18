@@ -38,13 +38,16 @@ constexpr UINT snapshot_color_id = 201;
 constexpr UINT snapshot_depth_id = 202;
 constexpr UINT snapshot_ir_id = 203;
 constexpr UINT snapshot_registered_id = 204;
-constexpr int preview_top = 96;
+constexpr int backend_id = 105;
+constexpr int preview_top = 132;
 constexpr UINT_PTR refresh_timer = 1;
 
 struct Preview
 {
   std::array<Image, 4> images;
   unsigned fps = 0;
+  uint64_t frame_sets = 0;
+  uint64_t invalid_frames = 0;
 };
 
 struct SensorSnapshot
@@ -62,8 +65,8 @@ public:
   void stop() { stop_.store(true); }
   void join() { if (worker_.joinable()) worker_.join(); }
 
-  void start(std::string serial) { launch(false, std::move(serial)); }
-  void refresh() { launch(true, {}); }
+  void start(std::string serial, std::string backend) { launch(false, std::move(serial), std::move(backend)); }
+  void refresh() { launch(true, {}, {}); }
 
   SensorSnapshot snapshot()
   {
@@ -72,7 +75,7 @@ public:
   }
 
 private:
-  void launch(bool scan_only, std::string serial)
+  void launch(bool scan_only, std::string serial, std::string backend)
   {
     if (running()) return;
     join();
@@ -83,7 +86,7 @@ private:
     }
     stop_ = false;
     running_ = true;
-    try { worker_ = std::thread(&SensorWorker::run, this, scan_only, std::move(serial)); }
+    try { worker_ = std::thread(&SensorWorker::run, this, scan_only, std::move(serial), std::move(backend)); }
     catch (...) { running_ = false; setStatus("Unable to start sensor worker."); }
   }
 
@@ -106,15 +109,15 @@ private:
     status_ = std::move(status);
   }
 
-  void run(bool scan_only, std::string serial)
+  void run(bool scan_only, std::string serial, std::string backend)
   {
-    try { capture(scan_only, std::move(serial)); }
+    try { capture(scan_only, std::move(serial), std::move(backend)); }
     catch (const std::exception &e) { setStatus(std::string("Sensor error: ") + e.what()); }
     catch (...) { setStatus("Unexpected sensor error."); }
     running_ = false;
   }
 
-  void capture(bool scan_only, std::string serial)
+  void capture(bool scan_only, std::string serial, std::string backend)
   {
     // The context owns devices and the pipeline; keep the listener alive
     // until the context has drained and closed its device.
@@ -139,7 +142,22 @@ private:
       setStatus("Selected Kinect is no longer available. Refresh and choose another device.");
       return;
     }
-    auto *device = context.openDevice(serial, new CpuPacketPipeline());
+    // Never initialize GLFW/OpenGL or the raw dump pipeline on the viewer worker.
+    if (backend != "cpu" && backend != "cl" && backend != "clkde" &&
+        backend != "cuda" && backend != "cudakde")
+    {
+      setStatus("Unsupported viewer depth backend.");
+      return;
+    }
+    setStatus("Initializing " + backend + " depth backend...");
+    std::unique_ptr<PacketPipeline> pipeline(createPacketPipeline(backend));
+    if (!pipeline || !pipeline->good())
+    {
+      setStatus("Backend " + backend + " failed initialization. Select CPU and retry.");
+      return;
+    }
+    if (stop_) { setStatus("Stopped."); return; }
+    auto *device = context.openDevice(serial, pipeline.release());
     if (!device)
     {
       setStatus("Could not open Kinect " + serial + ". Check the USB driver and connection.");
@@ -161,13 +179,15 @@ private:
     Frame registered(512, 424, 4, nullptr, Frame::BGRX);
     Frame bigdepth(1920, 1082, 4, nullptr, Frame::Float);
     std::vector<int> color_map(512 * 424);
-    const std::string streaming = "Kinect " + serial + " | CPU decoding";
+    const std::string streaming = "Kinect " + serial + " | Firmware " + device->getFirmwareVersion() + " | Depth: " + backend;
     setStatus(streaming);
     auto last_frame = Clock::now();
     auto fps_start = last_frame;
     unsigned frame_count = 0;
     unsigned fps = 0;
     bool timed_out = false;
+    uint64_t frame_sets = 0;
+    uint64_t invalid_frames = 0;
     while (!stop_)
     {
       FrameMap frames;
@@ -192,8 +212,9 @@ private:
       for (size_t i = 0; i < types.size(); ++i)
       {
         const auto found = frames.find(types[i]);
-        if (found != frames.end() && found->second)
-          convertFrame(*found->second, types[i], preview->images[i]);
+        if (found == frames.end() || !found->second ||
+            !convertFrame(*found->second, types[i], preview->images[i]))
+          ++invalid_frames;
       }
       if (!preview->images[0].pixels.empty() && !preview->images[1].pixels.empty())
       {
@@ -211,6 +232,8 @@ private:
         fps_start = last_frame;
       }
       preview->fps = fps;
+      preview->frame_sets = ++frame_sets;
+      preview->invalid_frames = invalid_frames;
       {
         std::lock_guard<std::mutex> lock(mutex_);
         latest_ = std::move(preview);
@@ -239,6 +262,9 @@ struct Window
   HWND device = nullptr;
   HWND refresh = nullptr;
   HWND save = nullptr;
+  HWND backend = nullptr;
+  HWND backend_label = nullptr;
+  std::vector<std::string> backends;
   std::vector<std::string> serials;
   SensorWorker sensor;
   std::shared_ptr<const Preview> preview;
@@ -295,6 +321,13 @@ std::string selectedSerial(const Window &state)
   if (selected <= 0 || static_cast<size_t>(selected) > state.serials.size())
     return {};
   return state.serials[static_cast<size_t>(selected) - 1];
+}
+
+std::string selectedBackend(const Window &state)
+{
+  const auto selected = SendMessageA(state.backend, CB_GETCURSEL, 0, 0);
+  return selected >= 0 && static_cast<size_t>(selected) < state.backends.size()
+      ? state.backends[static_cast<size_t>(selected)] : "cpu";
 }
 
 void updateDevices(Window &state, const std::vector<std::string> &serials)
@@ -363,7 +396,9 @@ void update(HWND hwnd, Window &state)
   updateDevices(state, snapshot.serials);
   std::string status = snapshot.status;
   if (running && snapshot.preview && status.rfind("Kinect ", 0) == 0)
-    status += " | " + std::to_string(snapshot.preview->fps) + " FPS";
+    status += " | " + std::to_string(snapshot.preview->fps) + " FPS\r\n" +
+        std::to_string(snapshot.preview->frame_sets) + " frame sets | " +
+        std::to_string(snapshot.preview->invalid_frames) + " rejected/missing frames";
   if (status != state.status_text)
   {
     state.status_text = status;
@@ -372,6 +407,7 @@ void update(HWND hwnd, Window &state)
   EnableWindow(state.start, !running && !state.closing);
   EnableWindow(state.stop, running && !state.closing);
   EnableWindow(state.device, !running && !state.closing);
+  EnableWindow(state.backend, !running && !state.closing);
   EnableWindow(state.refresh, !running && !state.closing);
   EnableWindow(state.save, snapshot.preview && !state.closing);
   if (state.preview != snapshot.preview)
@@ -413,13 +449,24 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
           422, 12, 84, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(stop_id)), instance, nullptr);
       state->save = CreateWindowA("BUTTON", "Save snapshot", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
           514, 12, 126, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(snapshot_id)), instance, nullptr);
+      state->backend_label = CreateWindowA("STATIC", "Depth backend:", WS_CHILD | WS_VISIBLE,
+          12, 50, 100, 23, hwnd, nullptr, instance, nullptr);
+      state->backend = CreateWindowA("COMBOBOX", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
+          118, 46, 200, 180, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(backend_id)), instance, nullptr);
       state->status = CreateWindowA("STATIC", "Connect a Kinect v2, then select Start.",
-          WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 49, 650, 40, hwnd, nullptr, instance, nullptr);
-      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save) return -1;
-      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status})
+          WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 79, 650, 48, hwnd, nullptr, instance, nullptr);
+      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label) return -1;
+      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label})
         SendMessageA(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
       SendMessageA(state->device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
       SendMessageA(state->device, CB_SETCURSEL, 0, 0);
+      for (const auto &name : getCompiledPacketPipelines())
+      {
+        if (name == "gl" || name == "dump") continue;
+        state->backends.push_back(name);
+        SendMessageA(state->backend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+      }
+      SendMessageA(state->backend, CB_SETCURSEL, 0, 0);
       EnableWindow(state->stop, FALSE);
       EnableWindow(state->save, FALSE);
       if (!SetTimer(hwnd, refresh_timer, 33, nullptr)) return -1;
@@ -429,7 +476,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     }
     case WM_COMMAND:
       if (!state->closing && LOWORD(wparam) == start_id && HIWORD(wparam) == BN_CLICKED)
-        state->sensor.start(selectedSerial(*state));
+        state->sensor.start(selectedSerial(*state), selectedBackend(*state));
       if (LOWORD(wparam) == stop_id && HIWORD(wparam) == BN_CLICKED) state->sensor.stop();
       if (!state->closing && LOWORD(wparam) == refresh_id && HIWORD(wparam) == BN_CLICKED) state->sensor.refresh();
       if (!state->closing && LOWORD(wparam) == snapshot_id && HIWORD(wparam) == BN_CLICKED) saveSnapshot(hwnd, *state);
@@ -439,8 +486,8 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       if (wparam == refresh_timer) update(hwnd, *state);
       return 0;
     case WM_SIZE:
-      if (state->status) MoveWindow(state->status, 12, 49,
-          (std::max)(0, int(LOWORD(lparam)) - 24), 40, TRUE);
+      if (state->status) MoveWindow(state->status, 12, 79,
+          (std::max)(0, int(LOWORD(lparam)) - 24), 48, TRUE);
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     case WM_GETMINMAXINFO:

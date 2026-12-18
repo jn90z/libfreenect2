@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <signal.h>
 #include <charconv>
+#include <algorithm>
 #include <chrono>
 #include <limits>
 #include <memory>
@@ -105,7 +106,7 @@ int main(int argc, char *argv[])
   std::cerr << "Version: " << LIBFREENECT2_VERSION << std::endl;
   std::cerr << "Environment variables: LOGFILE=<protonect.log>" << std::endl;
   std::cerr << "Usage: " << program_path << " [-gpu=<id>] [gl | cl | clkde | cuda | cudakde | cpu] [<device serial>]" << std::endl;
-  std::cerr << "        [-noviewer] [-norgb | -nodepth] [-help] [-version]" << std::endl;
+  std::cerr << "        [-noviewer] [-norgb | -nodepth] [-help] [-version] [--list-pipelines]" << std::endl;
   std::cerr << "        [-frames <number of frames to process>]" << std::endl;
   std::cerr << "To pause and unpause: pkill -USR1 Protonect" << std::endl;
   size_t executable_name_idx = program_path.rfind("Protonect");
@@ -139,6 +140,7 @@ int main(int argc, char *argv[])
 /// [context]
 
   std::string serial = "";
+  std::string pipeline_name;
 
   bool viewer_enabled = true;
   bool enable_rgb = true;
@@ -155,66 +157,42 @@ int main(int argc, char *argv[])
       // Just let the initial lines display at the beginning of main
       return 0;
     }
+    else if(arg == "--list-pipelines")
+    {
+      for (const auto &name : libfreenect2::getCompiledPacketPipelines())
+        std::cout << name << '\n';
+      return 0;
+    }
     else if(arg.find("-gpu=") == 0)
     {
-      if (pipeline)
+      if (!pipeline_name.empty())
       {
         std::cerr << "-gpu must be specified before pipeline argument" << std::endl;
         return -1;
       }
-      deviceId = atoi(argv[argI] + 5);
+      const auto id = arg.substr(5);
+      const auto parsed = std::from_chars(id.data(), id.data() + id.size(), deviceId);
+      if (parsed.ec != std::errc() || parsed.ptr != id.data() + id.size() || deviceId < -1)
+      {
+        std::cerr << "invalid GPU device ID" << std::endl;
+        return -1;
+      }
     }
-    else if(arg == "cpu")
+    else if(arg == "cpu" || arg == "gl" || arg == "cl" || arg == "clkde" ||
+            arg == "cuda" || arg == "cudakde")
     {
-      if(!pipeline)
-/// [pipeline]
-        pipeline.reset(new libfreenect2::CpuPacketPipeline());
-/// [pipeline]
-    }
-    else if(arg == "gl")
-    {
-#ifdef LIBFREENECT2_WITH_OPENGL_SUPPORT
-      if(!pipeline)
-        pipeline.reset(new libfreenect2::OpenGLPacketPipeline());
-#else
-      std::cout << "OpenGL pipeline is not supported!" << std::endl;
-#endif
-    }
-    else if(arg == "cl")
-    {
-#ifdef LIBFREENECT2_WITH_OPENCL_SUPPORT
-      if(!pipeline)
-        pipeline.reset(new libfreenect2::OpenCLPacketPipeline(deviceId));
-#else
-      std::cout << "OpenCL pipeline is not supported!" << std::endl;
-#endif
-    }
-    else if(arg == "clkde")
-    {
-#ifdef LIBFREENECT2_WITH_OPENCL_SUPPORT
-      if(!pipeline)
-        pipeline.reset(new libfreenect2::OpenCLKdePacketPipeline(deviceId));
-#else
-      std::cout << "OpenCL pipeline is not supported!" << std::endl;
-#endif
-    }
-    else if(arg == "cuda")
-    {
-#ifdef LIBFREENECT2_WITH_CUDA_SUPPORT
-      if(!pipeline)
-        pipeline.reset(new libfreenect2::CudaPacketPipeline(deviceId));
-#else
-      std::cout << "CUDA pipeline is not supported!" << std::endl;
-#endif
-    }
-    else if(arg == "cudakde")
-    {
-#ifdef LIBFREENECT2_WITH_CUDA_SUPPORT
-      if(!pipeline)
-        pipeline.reset(new libfreenect2::CudaKdePacketPipeline(deviceId));
-#else
-      std::cout << "CUDA pipeline is not supported!" << std::endl;
-#endif
+      if (!pipeline_name.empty())
+      {
+        std::cerr << "select only one pipeline" << std::endl;
+        return -1;
+      }
+      pipeline_name = arg;
+      const auto compiled = libfreenect2::getCompiledPacketPipelines();
+      if (std::find(compiled.begin(), compiled.end(), pipeline_name) == compiled.end())
+      {
+        std::cerr << "requested pipeline is not compiled: " << pipeline_name << std::endl;
+        return -1;
+      }
     }
     else if(arg.find_first_not_of("0123456789") == std::string::npos) //check if parameter could be a serial number
     {
@@ -257,6 +235,17 @@ int main(int argc, char *argv[])
   {
     std::cerr << "Disabling both streams is not allowed!" << std::endl;
     return -1;
+  }
+
+  // Initialize after validating every argument; never fall back silently.
+  if (!pipeline_name.empty())
+  {
+    pipeline.reset(libfreenect2::createPacketPipeline(pipeline_name, deviceId));
+    if (!pipeline || !pipeline->good())
+    {
+      std::cerr << "requested pipeline initialization failed: " << pipeline_name << std::endl;
+      return -1;
+    }
   }
 
   // Keep the listener alive until after the context destroys its devices.

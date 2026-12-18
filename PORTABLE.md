@@ -9,7 +9,7 @@
 5. Use **Refresh** when idle to discover newly connected sensors. Use **Stop** before unplugging when possible.
 6. Select **Save snapshot** to export the color image, depth preview, infrared preview or registered color as BMP. Depth and IR snapshots contain display intensities, not calibrated raw measurements.
 
-The viewer uses CPU decoding. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
+The viewer offers CPU and any compiled OpenCL/CUDA depth backends. A selected backend must initialize successfully; if not, select CPU. OpenGL remains a Protonect-only option for now. Run `Protonect.exe --list-pipelines` to list compiled backends (not runtime GPU availability); `dump` is library-only and is not a viewer selection. See `licenses/CREDITS.md` for provenance. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
 
 ## Portability
 

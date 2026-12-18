@@ -1233,7 +1233,7 @@ Freenect2Device *Freenect2Impl::openDevice(int idx, const PacketPipeline *pipeli
   int num_devices = getNumDevices();
   Freenect2DeviceImpl *device = 0;
 
-  if(idx >= num_devices)
+  if(idx < 0 || idx >= num_devices)
   {
     LOG_ERROR << "requested device " << idx << " is not connected!";
     delete pipeline;
@@ -1296,13 +1296,20 @@ Freenect2Device *Freenect2Impl::openDevice(int idx, const PacketPipeline *pipeli
       // adding a little more is tolerable.)
       libfreenect2::this_thread::sleep_for(libfreenect2::chrono::milliseconds(1000));
 
+      // Keep the requested serial, not its mutable enumeration index.
+      const std::string requested_serial = dev.serial;
       // reenumerate devices
       LOG_INFO << "re-enumerating devices after reset";
       clearDeviceEnumeration();
       enumerateDevices();
 
-      // re-open without reset
-      return openDevice(idx, pipeline, false);
+      // Re-open the same sensor, even if USB enumeration order changed.
+      for (int i = 0; i < getNumDevices(); ++i)
+        if (enumerated_devices_[i].serial == requested_serial)
+          return openDevice(i, pipeline, false);
+      LOG_ERROR << "requested sensor disappeared after USB reset: " << requested_serial;
+      delete pipeline;
+      return nullptr;
     }
     else if(r != LIBUSB_SUCCESS)
     {

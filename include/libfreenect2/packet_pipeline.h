@@ -32,6 +32,8 @@
 #include <libfreenect2/config.h>
 
 #include <stdlib.h>
+#include <string>
+#include <vector>
 
 namespace libfreenect2
 {
@@ -58,6 +60,9 @@ public:
 
   PacketPipeline();
   virtual ~PacketPipeline();
+
+  /** Check initial processor health before starting streams. Not a live health probe. */
+  bool good() const;
 
   virtual PacketParser *getRgbPacketParser() const;
   virtual PacketParser *getIrPacketParser() const;
@@ -155,6 +160,18 @@ public:
   virtual ~CudaKdePacketPipeline();
 };
 #endif // LIBFREENECT2_WITH_CUDA_SUPPORT
+
+/** List compiled depth pipeline names without initializing GPU or USB hardware.
+ * Inspired by libfreenect2-metal's capability discovery; see CREDITS.md.
+ * Compilation does not imply runtime availability.
+ */
+LIBFREENECT2_API std::vector<std::string> getCompiledPacketPipelines();
+
+/** Construct an explicitly selected pipeline, or return nullptr if not compiled.
+ * Caller owns the result until it is passed to Freenect2::openDevice().
+ * No automatic fallback. OpenGL requires main-thread context setup.
+ */
+LIBFREENECT2_API PacketPipeline *createPacketPipeline(const std::string &name, int device_id = -1);
 
 ///@}
 } /* namespace libfreenect2 */

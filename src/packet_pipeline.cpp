@@ -109,6 +109,49 @@ PacketPipeline::~PacketPipeline()
   delete comp_;
 }
 
+bool PacketPipeline::good() const
+{
+  return comp_->rgb_processor_ && comp_->depth_processor_ &&
+         comp_->rgb_processor_->good() && comp_->depth_processor_->good();
+}
+
+std::vector<std::string> getCompiledPacketPipelines()
+{
+  std::vector<std::string> names{"cpu"};
+#ifdef LIBFREENECT2_WITH_OPENGL_SUPPORT
+  names.emplace_back("gl");
+#endif
+#ifdef LIBFREENECT2_WITH_OPENCL_SUPPORT
+  names.emplace_back("cl");
+  names.emplace_back("clkde");
+#endif
+#ifdef LIBFREENECT2_WITH_CUDA_SUPPORT
+  names.emplace_back("cuda");
+  names.emplace_back("cudakde");
+#endif
+  names.emplace_back("dump");
+  return names;
+}
+
+PacketPipeline *createPacketPipeline(const std::string &name, int device_id)
+{
+  if (name == "cpu") return new CpuPacketPipeline();
+  if (name == "dump") return new DumpPacketPipeline();
+#ifdef LIBFREENECT2_WITH_OPENGL_SUPPORT
+  if (name == "gl") return new OpenGLPacketPipeline();
+#endif
+#ifdef LIBFREENECT2_WITH_OPENCL_SUPPORT
+  if (name == "cl") return new OpenCLPacketPipeline(device_id);
+  if (name == "clkde") return new OpenCLKdePacketPipeline(device_id);
+#endif
+#ifdef LIBFREENECT2_WITH_CUDA_SUPPORT
+  if (name == "cuda") return new CudaPacketPipeline(device_id);
+  if (name == "cudakde") return new CudaKdePacketPipeline(device_id);
+#endif
+  (void)device_id;
+  return nullptr;
+}
+
 PacketPipeline::PacketParser *PacketPipeline::getRgbPacketParser() const
 {
   return comp_->rgb_parser_;
