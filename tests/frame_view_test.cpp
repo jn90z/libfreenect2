@@ -3,6 +3,7 @@
 #include "data_export.h"
 #include "measurement.h"
 #include "recording.h"
+#include "stream_health.h"
 #include <sstream>
 #include <limits>
 #include <iostream>
@@ -233,6 +234,33 @@ int main()
   if (rec::writeHeader(invalid_capture, replay_ir, replay_color) ||
       rec::writeSet(invalid_capture, 0, written.color, written.depth, written.ir) ||
       !invalid_capture.str().empty()) return 41;
-  std::cout << "Portable viewer conversions, exports, projection, frozen measurements and recording passed\n";
+  // Sequence gaps are per sensor stream, and wrap must not imply loss.
+  SequenceHealth sequence;
+  sequence.observe(0xfffffffeu);
+  sequence.observe(0xffffffffu);
+  sequence.observe(0);
+  sequence.observe(3);
+  sequence.observe(3);
+  sequence.observe(2); // backwards/reset
+  sequence.observe(3);
+  sequence.observe(20000); // implausibly large jump
+  sequence.observe(20001);
+  if (sequence.observed != 9 || sequence.missing != 2 ||
+      sequence.duplicates != 1 || sequence.discontinuities != 2) return 42;
+  ReconnectBudget disabled(false);
+  if (disabled.next(CaptureResult::timed_out, false) || disabled.attempts()) return 43;
+  ReconnectBudget startup(true);
+  if (startup.next(CaptureResult::retryable_error, false) ||
+      startup.next(CaptureResult::fatal_error, false) ||
+      startup.next(CaptureResult::done, false) ||
+      startup.next(CaptureResult::timed_out, true) || startup.attempts()) return 44;
+  ReconnectBudget recovery(true);
+  if (!recovery.next(CaptureResult::timed_out, false) || recovery.attempts() != 1 ||
+      recovery.next(CaptureResult::done, false) || recovery.next(CaptureResult::fatal_error, false) ||
+      recovery.next(CaptureResult::retryable_error, true)) return 45;
+  for (unsigned i = 2; i <= ReconnectBudget::maximum_attempts; ++i)
+    if (!recovery.next(CaptureResult::retryable_error, false) || recovery.attempts() != i) return 46;
+  if (recovery.next(CaptureResult::timed_out, false)) return 47;
+  std::cout << "Portable viewer conversions, exports, projection, frozen measurements, recording and stream health passed\n";
   return 0;
 }

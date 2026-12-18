@@ -14,6 +14,7 @@
 #include "data_export.h"
 #include "measurement.h"
 #include "recording.h"
+#include "stream_health.h"
 #include <sstream>
 #include <iomanip>
 #include <array>
@@ -53,6 +54,7 @@ constexpr int reset_view_id = 107;
 constexpr int measure_id = 108;
 constexpr int record_id = 109;
 constexpr int replay_id = 110;
+constexpr int reconnect_id = 111;
 constexpr int preview_top = 132;
 constexpr UINT_PTR refresh_timer = 1;
 
@@ -68,6 +70,8 @@ struct Preview
   uint64_t frame_sets = 0;
   uint64_t invalid_frames = 0;
   uint64_t recorded_sets = 0;
+  std::array<SequenceHealth, 3> health{};
+  uint64_t wait_polls = 0;
 };
 
 // Live and offline streams use the same conversion and registration path.
@@ -133,7 +137,8 @@ public:
   void stop() { stop_.store(true); }
   void join() { if (worker_.joinable()) worker_.join(); }
 
-  void start(std::string serial, std::string backend) { launch(false, std::move(serial), std::move(backend)); }
+  void start(std::string serial, std::string backend, bool reconnect)
+  { launch(false, std::move(serial), std::move(backend), {}, false, reconnect); }
   void refresh() { launch(true, {}, {}); }
   void record(std::string serial, std::string backend, std::filesystem::path path)
   { launch(false, std::move(serial), std::move(backend), std::move(path)); }
@@ -147,7 +152,7 @@ public:
 
 private:
   void launch(bool scan_only, std::string serial, std::string backend,
-              std::filesystem::path path = {}, bool playback = false)
+              std::filesystem::path path = {}, bool playback = false, bool reconnect = false)
   {
     if (running()) return;
     join();
@@ -158,7 +163,7 @@ private:
     }
     stop_ = false;
     running_ = true;
-    try { worker_ = std::thread(&SensorWorker::run, this, scan_only, std::move(serial), std::move(backend), std::move(path), playback); }
+    try { worker_ = std::thread(&SensorWorker::run, this, scan_only, std::move(serial), std::move(backend), std::move(path), playback, reconnect); }
     catch (...) { running_ = false; setStatus("Unable to start sensor worker."); }
   }
 
@@ -181,63 +186,87 @@ private:
     status_ = std::move(status);
   }
 
-  void run(bool scan_only, std::string serial, std::string backend, std::filesystem::path path, bool playback)
+  void run(bool scan_only, std::string serial, std::string backend, std::filesystem::path path, bool playback, bool reconnect)
   {
     try
     {
       if (playback) play(path);
-      else capture(scan_only, std::move(serial), std::move(backend), path);
+      else
+      {
+        ReconnectBudget budget(reconnect && !scan_only && path.empty());
+        auto result = capture(scan_only, serial, backend, path, budget.attempts());
+        while (budget.next(result, stop_.load()))
+        {
+          {
+            std::lock_guard<std::mutex> lock(mutex_);
+            latest_.reset(); // do not present stale images as live during recovery
+            status_ = "Reconnecting to Kinect " + serial + " | attempt " +
+                std::to_string(budget.attempts()) + "/" + std::to_string(ReconnectBudget::maximum_attempts);
+          }
+          // Each attempt constructs a fresh USB context and pipeline. Wait
+          // in small intervals so Stop can cancel the reconnect delay.
+          for (unsigned i = 0; i < 20 && !stop_; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+          if (stop_) break;
+          result = capture(false, serial, backend, path, budget.attempts());
+        }
+        if (stop_) { if (path.empty()) setStatus("Stopped."); }
+        else if (budget.attempts() == ReconnectBudget::maximum_attempts &&
+                 (result == CaptureResult::timed_out || result == CaptureResult::retryable_error))
+          setStatus("Reconnect limit reached. Check power/USB, then press Start to retry.");
+      }
     }
     catch (const std::exception &e) { setStatus(std::string("Sensor error: ") + e.what()); }
     catch (...) { setStatus("Unexpected sensor error."); }
     running_ = false;
   }
 
-  void capture(bool scan_only, std::string serial, std::string backend, const std::filesystem::path &path)
+  CaptureResult capture(bool scan_only, std::string &serial, const std::string &backend,
+                        const std::filesystem::path &path, unsigned reconnect_attempt)
   {
     // The context owns devices and the pipeline; keep the listener alive
     // until the context has drained and closed its device.
     SyncMultiFrameListener listener(Frame::Color | Frame::Ir | Frame::Depth);
     Freenect2 context;
     const auto serials = enumerate(context);
-    if (stop_) { setStatus("Stopped."); return; }
+    if (stop_) { setStatus("Stopped."); return CaptureResult::done; }
     if (serials.empty())
     {
       setStatus("No Kinect v2 found. Check power, USB 3 and the USB driver.");
-      return;
+      return CaptureResult::retryable_error;
     }
     if (scan_only)
     {
       setStatus(std::to_string(serials.size()) + " Kinect v2 device(s) found. Select a device and Start.");
-      return;
+      return CaptureResult::done;
     }
     if (serial.empty())
       serial = serials.front();
     else if (std::find(serials.begin(), serials.end(), serial) == serials.end())
     {
       setStatus("Selected Kinect is no longer available. Refresh and choose another device.");
-      return;
+      return CaptureResult::retryable_error;
     }
     // Never initialize GLFW/OpenGL or the raw dump pipeline on the viewer worker.
     if (backend != "cpu" && backend != "cl" && backend != "clkde" &&
         backend != "cuda" && backend != "cudakde")
     {
       setStatus("Unsupported viewer depth backend.");
-      return;
+      return CaptureResult::fatal_error;
     }
     setStatus("Initializing " + backend + " depth backend...");
     std::unique_ptr<PacketPipeline> pipeline(createPacketPipeline(backend));
     if (!pipeline || !pipeline->good())
     {
       setStatus("Backend " + backend + " failed initialization. Select CPU and retry.");
-      return;
+      return CaptureResult::fatal_error;
     }
-    if (stop_) { setStatus("Stopped."); return; }
+    if (stop_) { setStatus("Stopped."); return CaptureResult::done; }
     auto *device = context.openDevice(serial, pipeline.release());
     if (!device)
     {
       setStatus("Could not open Kinect " + serial + ". Check the USB driver and connection.");
-      return;
+      return CaptureResult::retryable_error;
     }
     device->setColorFrameListener(&listener);
     device->setIrAndDepthFrameListener(&listener);
@@ -246,7 +275,7 @@ private:
     {
       device->close();
       setStatus(stop_ ? "Stopped." : "Unable to start streams.");
-      return;
+      return stop_ ? CaptureResult::done : CaptureResult::retryable_error;
     }
     // Use the sensor's factory registration parameters. Scratch buffers are
     // reused for the entire capture session to avoid per-frame allocations.
@@ -260,29 +289,33 @@ private:
       recording_file.open(path, std::ios::binary | std::ios::trunc);
       if (!recording_file || !recording::writeHeader(recording_file, ir_params, color_params))
       {
-        device->stop();
         device->close();
         setStatus("Could not create recording or invalid sensor calibration.");
-        return;
+        return CaptureResult::fatal_error;
       }
     }
     uint64_t recorded = 0;
     bool write_failed = false;
     auto last_recorded = Clock::now();
-    const std::string streaming = "Kinect " + serial + " | Firmware " + device->getFirmwareVersion() + " | Depth: " + backend + (recording_requested ? " | RECORDING" : "");
+    const std::string streaming = "Kinect " + serial + " | Firmware " + device->getFirmwareVersion() + " | Depth: " + backend + (recording_requested ? " | RECORDING" : "") +
+        (reconnect_attempt ? " | Reconnect " + std::to_string(reconnect_attempt) : "");
     setStatus(streaming);
-    auto last_frame = Clock::now();
-    auto fps_start = last_frame;
+    auto last_complete = Clock::now();
+    auto fps_start = last_complete;
     unsigned frame_count = 0;
     unsigned fps = 0;
     bool timed_out = false;
     uint64_t frame_sets = 0;
+    std::array<SequenceHealth, 3> health{};
+    uint64_t wait_polls = 0;
+    constexpr std::array<Frame::Type, 3> types{Frame::Color, Frame::Depth, Frame::Ir};
     while (!stop_)
     {
       FrameMap frames;
       if (!listener.waitForNewFrame(frames, 100))
       {
-        if (Clock::now() - last_frame >= std::chrono::seconds(5))
+        ++wait_polls;
+        if (Clock::now() - last_complete >= std::chrono::seconds(5))
         {
           timed_out = true;
           break;
@@ -298,8 +331,11 @@ private:
       } release{listener, frames};
       const auto received = Clock::now();
       auto preview = builder.build(frames);
-      if (recording_requested && !preview->images[0].pixels.empty() &&
-          !preview->images[1].pixels.empty() && !preview->images[2].pixels.empty())
+      const bool complete = !preview->images[0].pixels.empty() &&
+          !preview->images[1].pixels.empty() && !preview->images[2].pixels.empty();
+      for (size_t i = 0; i < types.size(); ++i)
+        if (!preview->images[i].pixels.empty()) health[i].observe(frames.at(types[i])->sequence);
+      if (recording_requested && complete)
       {
         const auto delta = recorded ? std::chrono::duration_cast<std::chrono::microseconds>(received-last_recorded).count() : 0;
         if (!recording::writeSet(recording_file, static_cast<uint64_t>(delta),
@@ -311,25 +347,27 @@ private:
         last_recorded = received;
         ++recorded;
       }
-      last_frame = Clock::now();
-      ++frame_count;
-      const auto interval = std::chrono::duration_cast<std::chrono::milliseconds>(last_frame - fps_start);
+      const auto now = Clock::now();
+      if (complete) { ++frame_count; last_complete = now; }
+      const auto interval = std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_start);
       if (interval.count() >= 1000)
       {
         fps = static_cast<unsigned>(frame_count * 1000.0 / interval.count());
         frame_count = 0;
-        fps_start = last_frame;
+        fps_start = now;
       }
       preview->fps = fps;
       preview->frame_sets = ++frame_sets;
       preview->recorded_sets = recorded;
+      preview->health = health;
+      preview->wait_polls = wait_polls;
       {
         std::lock_guard<std::mutex> lock(mutex_);
         latest_ = std::move(preview);
       }
+      if (now - last_complete >= std::chrono::seconds(5)) { timed_out = true; break; }
     }
     setStatus("Closing sensor...");
-    device->stop();
     device->close();
     if (recording_requested)
     {
@@ -340,6 +378,8 @@ private:
           (timed_out ? "Sensor timed out. " : "Stopped. ") + std::to_string(recorded) + " frame sets saved.");
     }
     else setStatus(timed_out ? "Stream timed out. Check sensor and reconnect." : "Stopped.");
+    if (write_failed) return CaptureResult::fatal_error;
+    return timed_out && !recording_requested ? CaptureResult::timed_out : CaptureResult::done;
   }
 
   void play(const std::filesystem::path &path)
@@ -407,6 +447,7 @@ struct Window
   HWND measure_toggle = nullptr;
   HWND record = nullptr;
   HWND replay = nullptr;
+  HWND reconnect = nullptr;
   std::shared_ptr<const Preview> measurement_preview;
   std::unique_ptr<MeasurementSession> measurement;
   bool invalid_point = false;
@@ -513,7 +554,8 @@ std::string measurementStatus(const Window &state, bool running, const std::stri
 {
   std::ostringstream out;
   out << "Frozen frame " << state.measurement_preview->frame_sets
-      << (running ? (source_status.find("RECORDING") != std::string::npos ? " | RECORDING continues" : " | Source continues in background") : " | " + source_status) << "\r\n";
+      << (running && source_status.rfind("Kinect ", 0) == 0 ?
+          (source_status.find("RECORDING") != std::string::npos ? " | RECORDING continues" : " | Live capture continues") : " | " + source_status) << "\r\n";
   if (state.invalid_point)
     out << "Invalid depth at selection. Choose a valid point (0.5-4.5 m).";
   else
@@ -690,10 +732,19 @@ void update(HWND hwnd, Window &state)
   updateDevices(state, snapshot.serials);
   std::string status = snapshot.status;
   if (running && snapshot.preview && status.rfind("Kinect ", 0) == 0)
-    status += " | " + std::to_string(snapshot.preview->fps) + " FPS\r\n" +
+    status += " | " + std::to_string(snapshot.preview->fps) + " complete FPS\r\n" +
         std::to_string(snapshot.preview->frame_sets) + " frame sets | " +
         std::to_string(snapshot.preview->invalid_frames) + " rejected/missing frames" +
         (status.find("RECORDING") != std::string::npos ? " | " + std::to_string(snapshot.preview->recorded_sets) + " saved" : "");
+  if (running && snapshot.preview && status.rfind("Kinect ", 0) == 0)
+  {
+    const auto &h = snapshot.preview->health;
+    status += "\r\nSequence gaps C/D/IR: " + std::to_string(h[0].missing) + "/" +
+        std::to_string(h[1].missing) + "/" + std::to_string(h[2].missing) +
+        " | Duplicates: " + std::to_string(h[0].duplicates+h[1].duplicates+h[2].duplicates) +
+        " | Resets: " + std::to_string(h[0].discontinuities+h[1].discontinuities+h[2].discontinuities) +
+        " | 100 ms waits: " + std::to_string(snapshot.preview->wait_polls);
+  }
   if (state.measurement) status = measurementStatus(state, running, status);
   if (status != state.status_text)
   {
@@ -701,6 +752,7 @@ void update(HWND hwnd, Window &state)
     SetWindowTextA(state.status, status.c_str());
   }
   EnableWindow(state.start, !running && !state.closing);
+  EnableWindow(state.reconnect, !running && !state.closing);
   EnableWindow(state.record, !running && !state.closing);
   EnableWindow(state.replay, !running && !state.closing);
   EnableWindow(state.stop, running && !state.closing);
@@ -765,10 +817,12 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
           648, 12, 96, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(record_id)), instance, nullptr);
       state->replay = CreateWindowA("BUTTON", "Play file...", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
           752, 12, 96, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(replay_id)), instance, nullptr);
+      state->reconnect = CreateWindowA("BUTTON", "Auto reconnect", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+          654, 46, 188, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(reconnect_id)), instance, nullptr);
       state->status = CreateWindowA("STATIC", "Connect a Kinect v2, then select Start.",
           WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 79, 650, 48, hwnd, nullptr, instance, nullptr);
-      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view || !state->measure_toggle || !state->record || !state->replay) return -1;
-      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view, state->measure_toggle, state->record, state->replay})
+      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view || !state->measure_toggle || !state->record || !state->replay || !state->reconnect) return -1;
+      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view, state->measure_toggle, state->record, state->replay, state->reconnect})
         SendMessageA(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
       SendMessageA(state->device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
       SendMessageA(state->device, CB_SETCURSEL, 0, 0);
@@ -779,6 +833,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         SendMessageA(state->backend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
       }
       SendMessageA(state->backend, CB_SETCURSEL, 0, 0);
+      SendMessageA(state->reconnect, BM_SETCHECK, BST_CHECKED, 0);
       EnableWindow(state->stop, FALSE);
       EnableWindow(state->save, FALSE);
       if (!SetTimer(hwnd, refresh_timer, 33, nullptr)) return -1;
@@ -791,7 +846,8 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       {
         leaveMeasurement(*state);
         state->orbit.reset();
-        state->sensor.start(selectedSerial(*state), selectedBackend(*state));
+        state->sensor.start(selectedSerial(*state), selectedBackend(*state),
+            SendMessageA(state->reconnect, BM_GETCHECK, 0, 0) == BST_CHECKED);
       }
       if (!state->closing && LOWORD(wparam) == record_id && HIWORD(wparam) == BN_CLICKED) openRecording(hwnd, *state, true);
       if (!state->closing && LOWORD(wparam) == replay_id && HIWORD(wparam) == BN_CLICKED) openRecording(hwnd, *state, false);

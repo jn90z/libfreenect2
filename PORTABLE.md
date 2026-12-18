@@ -19,6 +19,10 @@ Maintainer: Joseph Niksa ([@jn90z](https://github.com/jn90z)).
 
 **Storage:** K2REC v1 is uncompressed (~10 MB per complete set, ~18 GB/min at 30 FPS). Use a fast SSD with ample free space; disk speed can reduce capture rate. There is no compression, seeking or playback pause yet. Stop and reopen to restart playback. The format is for this viewer, not Protonect raw USB dumps.
 
+10. **Auto reconnect** (enabled by default for **Start**) retries live capture after five seconds without a complete valid frame set. It waits two seconds between attempts, re-enumerates USB using a fresh context, and reopens the original serial number with the same backend. It makes at most ten attempts per Start session; click **Stop** to cancel or uncheck the option before starting. Initial startup failures do not trigger a retry loop. USB open/close calls can take additional time. Recordings are finalized on a stream timeout rather than silently reopened or overwritten; playback never reconnects a sensor.
+
+During live capture, the status area shows complete frame sets per second, rejected/missing component frames, per-stream sequence gaps (color/depth/IR), duplicate sequences, discontinuities and expired 100 ms listener waits. Sequence gaps are observed at the viewer, not a direct USB packet-loss measurement: decoding, listener coalescing and slow storage can contribute. Counters restart on each new connection. Duplicate and reset counts are summed across streams, and large/backward sequence jumps are counted as discontinuities, not as dropped frames. Frozen measurement snapshots remain frozen through reconnection.
+
 The viewer offers CPU and any compiled OpenCL/CUDA depth backends. A selected backend must initialize successfully; if not, select CPU. OpenGL remains a Protonect-only option for now. Run `Protonect.exe --list-pipelines` to list compiled backends (not runtime GPU availability); `dump` is library-only and is not a viewer selection. See `licenses/CREDITS.md` for provenance. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
 
 ## Portability

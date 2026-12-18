@@ -30,6 +30,7 @@ See the [portable application guide](PORTABLE.md) included in each ZIP.
 - Interactive colored 3D view: click **3D view**, drag to orbit, scroll to zoom, and use **Reset view** to refit. Preview samples every second depth row and column in the 0.5–4.5 m display range; PLY export remains full-resolution.
 - Frozen-frame measurement: click **Measure**, select A and B on registered color, and inspect camera-axis depth, slant range and 3D separation in millimeters. Measurements use the factory depth calibration, within the 0.5–4.5 m display range; this is an engineering estimate, not certified metrology. Capture may continue in the background; both selections and exports use the same frozen frame.
 - Record and replay: select **Record...** while idle to store complete decoded color, IR and depth frame sets plus factory calibration in a versioned `.k2rec` file. **Stop** finalizes it. **Play file...** loads recordings without a sensor, including 3D and measurement support. The first format version is uncompressed (~18 GB/min at 30 FPS), with best-effort playback timing and no seeking. Use a fast SSD; not all sensor frames are guaranteed to be saved. See [PORTABLE.md](PORTABLE.md) for details.
+- Live recovery and diagnostics: **Auto reconnect** retries the same serial/backend after a five-second complete-frame timeout, with a ten-attempt limit and cancellable retry delays. Status shows complete FPS, rejected frames, observed per-stream sequence gaps, duplicates, discontinuities and expired listener waits. These are delivered-frame diagnostics, not a USB packet-loss measurement. Recording is finalized on timeout rather than automatically overwritten.
 - Snapshot export:
 
 | Format | Content |
@@ -53,7 +54,8 @@ PFM preserves invalid sample values and is little-endian, bottom row first. PLY 
 | OpenCL / CUDA | Optional code paths; not included in standard CI ZIP |
 | Metal, body tracking, firmware updates | Not implemented in this branch |
 | Interactive 3D viewer | Implemented (software rendering); hardware validation pending |
-| Recording/replay | Planned |
+| Recording/replay | Implemented (uncompressed); hardware validation pending |
+| Live reconnect and stream diagnostics | Implemented; hardware validation pending |
 
 ## Package contents and size
 
