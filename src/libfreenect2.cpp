@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <libusb.h>
 #include <limits>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -860,21 +861,37 @@ bool Freenect2DeviceImpl::open()
   ir_num_xfers = 8;
 #endif
 
-  const char *xfer_str;
-  xfer_str = std::getenv("LIBFREENECT2_RGB_TRANSFER_SIZE");
-  if(xfer_str) rgb_xfer_size = std::atoi(xfer_str);
-  xfer_str = std::getenv("LIBFREENECT2_RGB_TRANSFERS");
-  if(xfer_str) rgb_num_xfers = std::atoi(xfer_str);
-  xfer_str = std::getenv("LIBFREENECT2_IR_PACKETS");
-  if(xfer_str) ir_pkts_per_xfer = std::atoi(xfer_str);
-  xfer_str = std::getenv("LIBFREENECT2_IR_TRANSFERS");
-  if(xfer_str) ir_num_xfers = std::atoi(xfer_str);
+  const auto read_transfer_setting = [](const char *name, unsigned &value) {
+    const char *text = std::getenv(name);
+    if (!text)
+      return true;
+    const char *end = text + std::strlen(text);
+    unsigned parsed = 0;
+    const auto result = std::from_chars(text, end, parsed);
+    if (result.ec != std::errc() || result.ptr != end || parsed == 0)
+    {
+      LOG_ERROR << "invalid positive transfer setting " << name << ": " << text;
+      return false;
+    }
+    value = parsed;
+    return true;
+  };
+  if (!read_transfer_setting("LIBFREENECT2_RGB_TRANSFER_SIZE", rgb_xfer_size) ||
+      !read_transfer_setting("LIBFREENECT2_RGB_TRANSFERS", rgb_num_xfers) ||
+      !read_transfer_setting("LIBFREENECT2_IR_PACKETS", ir_pkts_per_xfer) ||
+      !read_transfer_setting("LIBFREENECT2_IR_TRANSFERS", ir_num_xfers))
+    return false;
 
   LOG_INFO << "transfer pool sizes"
            << " rgb: " << rgb_num_xfers << "*" << rgb_xfer_size
            << " ir: " << ir_num_xfers << "*" << ir_pkts_per_xfer << "*" << max_iso_packet_size;
-  rgb_transfer_pool_.allocate(rgb_num_xfers, rgb_xfer_size);
-  ir_transfer_pool_.allocate(ir_num_xfers, ir_pkts_per_xfer, max_iso_packet_size);
+  if (!rgb_transfer_pool_.allocate(rgb_num_xfers, rgb_xfer_size) ||
+      !ir_transfer_pool_.allocate(ir_num_xfers, ir_pkts_per_xfer, max_iso_packet_size))
+  {
+    rgb_transfer_pool_.deallocate();
+    ir_transfer_pool_.deallocate();
+    return false;
+  }
 
   state_ = Open;
 
@@ -891,7 +908,7 @@ bool Freenect2DeviceImpl::start()
 bool Freenect2DeviceImpl::startStreams(bool enable_rgb, bool enable_depth)
 {
   LOG_INFO << "starting...";
-  if(state_ != Open) return false;
+  if(state_ != Open || (!enable_rgb && !enable_depth)) return false;
 
   CommandTransaction::Result serial_result, firmware_result, result;
 
@@ -969,14 +986,24 @@ bool Freenect2DeviceImpl::startStreams(bool enable_rgb, bool enable_depth)
   {
     LOG_INFO << "submitting rgb transfers...";
     rgb_transfer_pool_.enableSubmission();
-    if (!rgb_transfer_pool_.submit()) return false;
+    if (!rgb_transfer_pool_.submit())
+    {
+      rgb_transfer_pool_.cancel();
+      return false;
+    }
   }
 
   if (enable_depth)
   {
     LOG_INFO << "submitting depth transfers...";
     ir_transfer_pool_.enableSubmission();
-    if (!ir_transfer_pool_.submit()) return false;
+    if (!ir_transfer_pool_.submit())
+    {
+      // RGB may already be active although state_ is still Open.
+      rgb_transfer_pool_.cancel();
+      ir_transfer_pool_.cancel();
+      return false;
+    }
   }
 
   state_ = Streaming;
@@ -1041,6 +1068,11 @@ bool Freenect2DeviceImpl::close()
   {
     stop();
   }
+
+  // Also drain transfers from a partially failed start before detaching
+  // listeners, releasing USB interfaces or destroying the pipeline.
+  rgb_transfer_pool_.cancel();
+  ir_transfer_pool_.cancel();
 
   CommandTransaction::Result result;
   command_tx_.execute(SetModeEnabledWith0x00640064Command(nextCommandSeq()), result);

@@ -59,7 +59,9 @@ public:
 
   void setCallback(DataCallback *callback);
 protected:
-  libfreenect2::mutex stopped_mutex;
+  // Serializes submission, cancellation and the stopped flags.
+  libfreenect2::mutex state_mutex_;
+  libfreenect2::condition_variable stopped_cond_;
   struct Transfer
   {
     libusb_transfer *transfer;
@@ -67,19 +69,9 @@ protected:
     bool stopped;
     Transfer(libusb_transfer *transfer, TransferPool *pool):
       transfer(transfer), pool(pool), stopped(true) {}
-    void setStopped(bool value)
-    {
-      libfreenect2::lock_guard guard(pool->stopped_mutex);
-      stopped = value;
-    }
-    bool getStopped()
-    {
-      libfreenect2::lock_guard guard(pool->stopped_mutex);
-      return stopped;
-    }
   };
 
-  void allocateTransfers(size_t num_transfers, size_t transfer_size);
+  bool allocateTransfers(size_t num_transfers, size_t transfer_size);
 
   virtual libusb_transfer *allocateTransfer() = 0;
   virtual void fillTransfer(libusb_transfer *transfer) = 0;
@@ -99,7 +91,7 @@ private:
 
   bool enable_submit_;
 
-  static void onTransferCompleteStatic(libusb_transfer *transfer);
+  static void LIBUSB_CALL onTransferCompleteStatic(libusb_transfer *transfer);
 
   void onTransferComplete(Transfer *transfer);
 };
@@ -110,7 +102,7 @@ public:
   BulkTransferPool(libusb_device_handle *device_handle, unsigned char device_endpoint);
   virtual ~BulkTransferPool();
 
-  void allocate(size_t num_transfers, size_t transfer_size);
+  bool allocate(size_t num_transfers, size_t transfer_size);
 
 protected:
   virtual libusb_transfer *allocateTransfer();
@@ -124,7 +116,7 @@ public:
   IsoTransferPool(libusb_device_handle *device_handle, unsigned char device_endpoint);
   virtual ~IsoTransferPool();
 
-  void allocate(size_t num_transfers, size_t num_packets, size_t packet_size);
+  bool allocate(size_t num_transfers, size_t num_packets, size_t packet_size);
 
 protected:
   virtual libusb_transfer *allocateTransfer();

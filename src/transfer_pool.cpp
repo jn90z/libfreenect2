@@ -28,6 +28,11 @@
 
 #include <libfreenect2/usb/transfer_pool.h>
 #include <libfreenect2/logging.h>
+#include <libfreenect2/usb/iso_packets.h>
+#include <algorithm>
+#include <limits>
+#include <new>
+#include <stdexcept>
 
 #define WRITE_LIBUSB_ERROR(__RESULT) libusb_error_name(__RESULT) << " " << libusb_strerror((libusb_error)__RESULT)
 
@@ -53,21 +58,26 @@ TransferPool::~TransferPool()
 
 void TransferPool::enableSubmission()
 {
+  libfreenect2::lock_guard lock(state_mutex_);
   enable_submit_ = true;
 }
 
 void TransferPool::disableSubmission()
 {
+  libfreenect2::lock_guard lock(state_mutex_);
   enable_submit_ = false;
 }
 
 bool TransferPool::enabled()
 {
+  libfreenect2::lock_guard lock(state_mutex_);
   return enable_submit_;
 }
 
 void TransferPool::deallocate()
 {
+  // No buffer or transfer may be freed until all submitted callbacks exit.
+  cancel();
   for(TransferQueue::iterator it = transfers_.begin(); it != transfers_.end(); ++it)
   {
     libusb_free_transfer(it->transfer);
@@ -78,12 +88,13 @@ void TransferPool::deallocate()
   {
     delete[] buffer_;
     buffer_ = 0;
-    buffer_size_ = 0;
   }
+  buffer_size_ = 0;
 }
 
 bool TransferPool::submit()
 {
+  libfreenect2::lock_guard lock(state_mutex_);
   if(!enable_submit_)
   {
     LOG_WARNING << "transfer submission disabled!";
@@ -94,14 +105,16 @@ bool TransferPool::submit()
   for(size_t i = 0; i < transfers_.size(); ++i)
   {
     libusb_transfer *transfer = transfers_[i].transfer;
-    transfers_[i].setStopped(false);
+    if (!transfers_[i].stopped)
+      continue;
+    transfers_[i].stopped = false;
 
     int r = libusb_submit_transfer(transfer);
 
     if(r != LIBUSB_SUCCESS)
     {
       LOG_ERROR << "failed to submit transfer: " << WRITE_LIBUSB_ERROR(r);
-      transfers_[i].setStopped(true);
+      transfers_[i].stopped = true;
       failcount++;
     }
   }
@@ -117,27 +130,26 @@ bool TransferPool::submit()
 
 void TransferPool::cancel()
 {
-  for(TransferQueue::iterator it = transfers_.begin(); it != transfers_.end(); ++it)
+  libfreenect2::unique_lock lock(state_mutex_);
+  // Prevent a completion callback from resubmitting after cancellation begins.
+  enable_submit_ = false;
+  for (Transfer &entry : transfers_)
   {
-    int r = libusb_cancel_transfer(it->transfer);
-
-    if(r != LIBUSB_SUCCESS && r != LIBUSB_ERROR_NOT_FOUND)
-    {
-      LOG_ERROR << "failed to cancel transfer: " << WRITE_LIBUSB_ERROR(r);
-    }
+    if (entry.stopped)
+      continue;
+    const int result = libusb_cancel_transfer(entry.transfer);
+    if (result != LIBUSB_SUCCESS && result != LIBUSB_ERROR_NOT_FOUND)
+      LOG_ERROR << "failed to cancel transfer: " << WRITE_LIBUSB_ERROR(result);
   }
 
-  for(;;)
-  {
-    libfreenect2::this_thread::sleep_for(libfreenect2::chrono::milliseconds(100));
-    size_t stopped_transfers = 0;
-    for(TransferQueue::iterator it = transfers_.begin(); it != transfers_.end(); ++it)
-      stopped_transfers += it->getStopped();
-    if (stopped_transfers == transfers_.size())
-      break;
+  const auto all_stopped = [this] {
+    return std::all_of(transfers_.begin(), transfers_.end(),
+                      [](const Transfer &entry) { return entry.stopped; });
+  };
+  // NOT_FOUND can mean a completion callback is already queued/running.
+  // Wait for acknowledgement, not just cancellation's return code.
+  while (!stopped_cond_.wait_for(lock, chrono::seconds(1), all_stopped))
     LOG_INFO << "waiting for transfer cancellation";
-    libfreenect2::this_thread::sleep_for(libfreenect2::chrono::milliseconds(1000));
-  }
 }
 
 void TransferPool::setCallback(DataCallback *callback)
@@ -145,34 +157,60 @@ void TransferPool::setCallback(DataCallback *callback)
   callback_ = callback;
 }
 
-void TransferPool::allocateTransfers(size_t num_transfers, size_t transfer_size)
+bool TransferPool::allocateTransfers(size_t num_transfers, size_t transfer_size)
 {
-  buffer_size_ = num_transfers * transfer_size;
-  buffer_ = new unsigned char[buffer_size_];
-  transfers_.reserve(num_transfers);
+  if (!transfers_.empty() || buffer_ || num_transfers == 0 || transfer_size == 0 ||
+      transfer_size > static_cast<size_t>((std::numeric_limits<int>::max)()) ||
+      num_transfers > (std::numeric_limits<size_t>::max)() / transfer_size)
+  {
+    LOG_ERROR << "invalid transfer pool dimensions";
+    return false;
+  }
+  try
+  {
+    transfers_.reserve(num_transfers);
+    buffer_size_ = num_transfers * transfer_size;
+    buffer_ = new unsigned char[buffer_size_];
+  }
+  catch (const std::bad_alloc &)
+  {
+    LOG_ERROR << "unable to allocate transfer pool";
+    deallocate();
+    return false;
+  }
+  catch (const std::length_error &)
+  {
+    LOG_ERROR << "transfer pool count too large";
+    deallocate();
+    return false;
+  }
 
   unsigned char *ptr = buffer_;
-
-  for(size_t i = 0; i < num_transfers; ++i)
+  for (size_t i = 0; i < num_transfers; ++i)
   {
     libusb_transfer *transfer = allocateTransfer();
+    if (!transfer)
+    {
+      LOG_ERROR << "unable to allocate libusb transfer";
+      deallocate();
+      return false;
+    }
     fillTransfer(transfer);
-
-    transfers_.push_back(TransferPool::Transfer(transfer, this));
+    transfers_.emplace_back(transfer, this);
 
     transfer->dev_handle = device_handle_;
     transfer->endpoint = device_endpoint_;
     transfer->buffer = ptr;
-    transfer->length = transfer_size;
+    transfer->length = static_cast<int>(transfer_size);
     transfer->timeout = 1000;
-    transfer->callback = (libusb_transfer_cb_fn) &TransferPool::onTransferCompleteStatic;
+    transfer->callback = &TransferPool::onTransferCompleteStatic;
     transfer->user_data = &transfers_.back();
-
     ptr += transfer_size;
   }
+  return true;
 }
 
-void TransferPool::onTransferCompleteStatic(libusb_transfer* transfer)
+void LIBUSB_CALL TransferPool::onTransferCompleteStatic(libusb_transfer* transfer)
 {
   TransferPool::Transfer *t = reinterpret_cast<TransferPool::Transfer*>(transfer->user_data);
   t->pool->onTransferComplete(t);
@@ -180,29 +218,31 @@ void TransferPool::onTransferCompleteStatic(libusb_transfer* transfer)
 
 void TransferPool::onTransferComplete(TransferPool::Transfer* t)
 {
-  if(t->transfer->status == LIBUSB_TRANSFER_CANCELLED)
+  const auto status = t->transfer->status;
   {
-    t->setStopped(true);
-    return;
+    libfreenect2::lock_guard lock(state_mutex_);
+    if (!enable_submit_ || status == LIBUSB_TRANSFER_CANCELLED ||
+        status == LIBUSB_TRANSFER_NO_DEVICE)
+    {
+      t->stopped = true;
+      stopped_cond_.notify_all();
+      return;
+    }
   }
 
-  // process data
+  // Do not hold the submission lock while processing the payload.
   processTransfer(t->transfer);
 
-  if(!enable_submit_)
+  libfreenect2::lock_guard lock(state_mutex_);
+  if (enable_submit_)
   {
-    t->setStopped(true);
-    return;
+    const int result = libusb_submit_transfer(t->transfer);
+    if (result == LIBUSB_SUCCESS)
+      return;
+    LOG_ERROR << "failed to submit transfer: " << WRITE_LIBUSB_ERROR(result);
   }
-
-  // resubmit self
-  int r = libusb_submit_transfer(t->transfer);
-
-  if(r != LIBUSB_SUCCESS)
-  {
-    LOG_ERROR << "failed to submit transfer: " << WRITE_LIBUSB_ERROR(r);
-    t->setStopped(true);
-  }
+  t->stopped = true;
+  stopped_cond_.notify_all();
 }
 
 BulkTransferPool::BulkTransferPool(libusb_device_handle* device_handle, unsigned char device_endpoint) :
@@ -212,11 +252,12 @@ BulkTransferPool::BulkTransferPool(libusb_device_handle* device_handle, unsigned
 
 BulkTransferPool::~BulkTransferPool()
 {
+  deallocate();
 }
 
-void BulkTransferPool::allocate(size_t num_transfers, size_t transfer_size)
+bool BulkTransferPool::allocate(size_t num_transfers, size_t transfer_size)
 {
-  allocateTransfers(num_transfers, transfer_size);
+  return allocateTransfers(num_transfers, transfer_size);
 }
 
 libusb_transfer* BulkTransferPool::allocateTransfer()
@@ -231,7 +272,8 @@ void BulkTransferPool::fillTransfer(libusb_transfer* transfer)
 
 void BulkTransferPool::processTransfer(libusb_transfer* transfer)
 {
-  if(transfer->status != LIBUSB_TRANSFER_COMPLETED) return;
+  if (transfer->status != LIBUSB_TRANSFER_COMPLETED || transfer->actual_length < 0 ||
+      transfer->actual_length > transfer->length || !transfer->buffer) return;
 
   if(callback_)
     callback_->onDataReceived(transfer->buffer, transfer->actual_length);
@@ -246,42 +288,38 @@ IsoTransferPool::IsoTransferPool(libusb_device_handle* device_handle, unsigned c
 
 IsoTransferPool::~IsoTransferPool()
 {
+  deallocate();
 }
 
-void IsoTransferPool::allocate(size_t num_transfers, size_t num_packets, size_t packet_size)
+bool IsoTransferPool::allocate(size_t num_transfers, size_t num_packets, size_t packet_size)
 {
+  const size_t max_length = static_cast<size_t>((std::numeric_limits<int>::max)());
+  if (num_packets == 0 || packet_size == 0 || num_packets > max_length / packet_size)
+  {
+    LOG_ERROR << "invalid isochronous transfer dimensions";
+    return false;
+  }
   num_packets_ = num_packets;
   packet_size_ = packet_size;
-
-  allocateTransfers(num_transfers, num_packets_ * packet_size_);
+  return allocateTransfers(num_transfers, num_packets_ * packet_size_);
 }
 
 libusb_transfer* IsoTransferPool::allocateTransfer()
 {
-  return libusb_alloc_transfer(num_packets_);
+  return libusb_alloc_transfer(static_cast<int>(num_packets_));
 }
 
 void IsoTransferPool::fillTransfer(libusb_transfer* transfer)
 {
   transfer->type = LIBUSB_TRANSFER_TYPE_ISOCHRONOUS;
-  transfer->num_iso_packets = num_packets_;
+  transfer->num_iso_packets = static_cast<int>(num_packets_);
 
-  libusb_set_iso_packet_lengths(transfer, packet_size_);
+  libusb_set_iso_packet_lengths(transfer, static_cast<unsigned int>(packet_size_));
 }
 
 void IsoTransferPool::processTransfer(libusb_transfer* transfer)
 {
-  unsigned char *ptr = transfer->buffer;
-
-  for(size_t i = 0; i < num_packets_; ++i)
-  {
-    if(transfer->iso_packet_desc[i].status != LIBUSB_TRANSFER_COMPLETED) continue;
-
-    if(callback_)
-      callback_->onDataReceived(ptr, transfer->iso_packet_desc[i].actual_length);
-
-    ptr += transfer->iso_packet_desc[i].length;
-  }
+  dispatchIsoPackets(*transfer, callback_);
 }
 
 } /* namespace usb */
