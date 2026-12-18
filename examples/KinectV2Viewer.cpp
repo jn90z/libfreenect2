@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commdlg.h>
+#include <commctrl.h>
 #include <libfreenect2/libfreenect2.hpp>
 #include <libfreenect2/frame_listener_impl.h>
 #include <libfreenect2/packet_pipeline.h>
@@ -14,6 +15,7 @@
 #include "data_export.h"
 #include "measurement.h"
 #include "recording.h"
+#include "playback.h"
 #include "stream_health.h"
 #include "capture_settings.h"
 #include <sstream>
@@ -57,7 +59,11 @@ constexpr int record_id = 109;
 constexpr int replay_id = 110;
 constexpr int reconnect_id = 111;
 constexpr int settings_id = 112;
-constexpr int preview_top = 166;
+constexpr int pause_id = 113;
+constexpr int previous_id = 114;
+constexpr int next_id = 115;
+constexpr int timeline_id = 116;
+constexpr int preview_top = 202;
 constexpr UINT_PTR refresh_timer = 1;
 
 struct Preview
@@ -138,6 +144,7 @@ struct SensorSnapshot
   std::string status;
   std::shared_ptr<const Preview> preview;
   std::vector<std::string> serials;
+  PlaybackCursor playback;
 };
 
 class SensorWorker
@@ -155,10 +162,14 @@ public:
   { launch(false, std::move(serial), std::move(backend), std::move(path), false, false, settings); }
   void replay(std::filesystem::path path) { launch(false, {}, {}, std::move(path), true); }
 
+  void togglePlayback() { std::lock_guard<std::mutex> lock(mutex_); playback_.toggle(); }
+  void stepPlayback(bool forward) { std::lock_guard<std::mutex> lock(mutex_); playback_.step(forward); }
+  void seekPlayback(size_t frame) { std::lock_guard<std::mutex> lock(mutex_); playback_.seek(frame); }
+
   SensorSnapshot snapshot()
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    return {status_, latest_, serials_};
+    return {status_, latest_, serials_, playback_};
   }
 
 private:
@@ -171,6 +182,7 @@ private:
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!scan_only) latest_.reset();
+      playback_ = {};
       status_ = playback ? "Opening recording..." : "Searching for Kinect v2...";
     }
     stop_ = false;
@@ -230,6 +242,7 @@ private:
     }
     catch (const std::exception &e) { setStatus(std::string("Sensor error: ") + e.what()); }
     catch (...) { setStatus("Unexpected sensor error."); }
+    { std::lock_guard<std::mutex> lock(mutex_); playback_ = {}; }
     running_ = false;
   }
 
@@ -413,34 +426,63 @@ private:
       setStatus("Invalid or unsupported K2REC recording.");
       return;
     }
+    setStatus("Indexing recording for seeking...");
+    const auto index = recording::buildIndex(input, version, [this]{ return stop_.load(); });
+    if (stop_) { setStatus("Playback stopped."); return; }
+    if (index.entries.empty())
+    {
+      setStatus("Recording contains no complete frame sets.");
+      return;
+    }
     PreviewBuilder builder(ir, color);
     recording::FrameSet set;
     recording::Codec codec;
     const FrameMap frames{{Frame::Color, &set.color}, {Frame::Depth, &set.depth}, {Frame::Ir, &set.ir}};
-    uint64_t count = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      playback_.begin(index.entries.size(), index.status != recording::IndexStatus::complete);
+      status_ = index.status == recording::IndexStatus::limit ? "Playback | Index limit reached (first million sets)" :
+          index.status == recording::IndexStatus::complete ? "Playback" : "Playback | Incomplete file; showing indexed prefix";
+    }
     auto previous = Clock::now();
     while (!stop_)
     {
-      const auto result = recording::readSet(input, set, version, &codec);
-      if (result != recording::ReadResult::frame)
-      {
-        setStatus((result == recording::ReadResult::end ? "Playback complete: " :
-                   "Recording incomplete or corrupt; recovered frame sets: ") + std::to_string(count));
-        return;
-      }
-      // Bound waits for damaged files and long capture gaps. Stop remains responsive.
-      const auto due = previous + std::chrono::microseconds((std::min)(set.delta_us, uint64_t{5000000}));
-      while (!stop_ && count && Clock::now() < due)
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-      if (stop_) break;
-      previous = Clock::now();
-      auto preview = builder.build(frames);
-      preview->frame_sets = ++count;
+      PlaybackCursor cursor;
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        latest_ = std::move(preview);
-        status_ = "Playback | Frame " + std::to_string(count);
+        cursor = playback_;
       }
+      const auto target = cursor.next();
+      if (!target)
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
+      const auto &entry = index.entries[*target];
+      // Keep sequential playback paced by captured intervals. Explicit seeks
+      // and frame stepping are immediate and do not wait for capture gaps.
+      if (!cursor.requested &&
+          Clock::now() < previous + std::chrono::microseconds((std::min)(entry.delta_us, uint64_t{5000000})))
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        continue;
+      }
+      if (recording::readIndexedSet(input, entry, set, version, codec) != recording::ReadResult::frame)
+      {
+        // A newer seek may have superseded this read. Do not terminate it.
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (playback_.generation != cursor.generation) continue;
+        status_ = "Recording read or checksum failed at frame " + std::to_string(*target + 1);
+        return;
+      }
+      auto preview = builder.build(frames);
+      preview->frame_sets = *target + 1;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stop_ || !playback_.publish(*target, cursor.generation)) continue;
+        latest_ = std::move(preview);
+      }
+      previous = Clock::now();
     }
     setStatus("Playback stopped.");
   }
@@ -452,6 +494,7 @@ private:
   std::string status_ = "Connect a Kinect v2, then select Start.";
   std::shared_ptr<const Preview> latest_;
   std::vector<std::string> serials_;
+  PlaybackCursor playback_;
 };
 
 struct Window
@@ -471,6 +514,11 @@ struct Window
   HWND replay = nullptr;
   HWND reconnect = nullptr;
   HWND settings_button = nullptr;
+  HWND pause = nullptr;
+  HWND previous = nullptr;
+  HWND next = nullptr;
+  HWND timeline = nullptr;
+  size_t timeline_count = 0;
   CaptureSettings capture_settings;
   std::shared_ptr<const Preview> measurement_preview;
   std::unique_ptr<MeasurementSession> measurement;
@@ -839,7 +887,31 @@ void update(HWND hwnd, Window &state)
     status += report.str();
   }
   else if (!running && !state.measurement) status += "\r\nNext capture: " + captureSummary(state.capture_settings);
+  const auto &playback = snapshot.playback;
+  const bool transport = running && playback.count && !state.closing;
+  if (transport)
+  {
+    status += " | " + std::string(playback.paused ? "Paused" : "Playing") +
+        " | Frame " + std::to_string(playback.position()+1) + "/" + std::to_string(playback.count);
+    if (playback.requested) status += " | Seeking...";
+  }
   if (state.measurement) status = measurementStatus(state, running, status);
+  if (state.timeline_count != playback.count)
+  {
+    state.timeline_count = playback.count;
+    SendMessageA(state.timeline, TBM_SETRANGEMIN, FALSE, 0);
+    SendMessageA(state.timeline, TBM_SETRANGEMAX, TRUE, playback.count ? playback.count-1 : 0);
+  }
+  if (transport && SendMessageA(state.timeline, TBM_GETPOS, 0, 0) != static_cast<LRESULT>(playback.position()))
+    SendMessageA(state.timeline, TBM_SETPOS, TRUE, playback.position());
+  const char *pause_label = playback.paused ? "Resume" : "Pause";
+  char current_pause_label[16]{};
+  GetWindowTextA(state.pause, current_pause_label, sizeof(current_pause_label));
+  if (std::strcmp(current_pause_label, pause_label) != 0) SetWindowTextA(state.pause, pause_label);
+  for (HWND control : {state.pause, state.previous, state.next, state.timeline})
+    EnableWindow(control, transport);
+  EnableWindow(state.previous, transport && playback.position() > 0);
+  EnableWindow(state.next, transport && playback.position()+1 < playback.count);
   if (status != state.status_text)
   {
     state.status_text = status;
@@ -854,11 +926,12 @@ void update(HWND hwnd, Window &state)
   EnableWindow(state.device, !running && !state.closing);
   EnableWindow(state.backend, !running && !state.closing);
   EnableWindow(state.refresh, !running && !state.closing);
-  EnableWindow(state.save, (snapshot.preview || state.measurement_preview) && !state.closing);
+  const bool seeking = transport && playback.requested.has_value();
+  EnableWindow(state.save, (state.measurement_preview || (snapshot.preview && !seeking)) && !state.closing);
   EnableWindow(state.cloud_toggle, !state.closing);
   EnableWindow(state.reset_view, (state.cloud_mode || state.measurement) && !state.closing);
   EnableWindow(state.measure_toggle, !state.closing && (state.measurement ||
-      (snapshot.preview && snapshot.preview->undistorted_depth.size() == depth_pixels)));
+      (snapshot.preview && !seeking && snapshot.preview->undistorted_depth.size() == depth_pixels)));
   if (state.preview != snapshot.preview)
   {
     state.preview = snapshot.preview;
@@ -918,8 +991,16 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
           786, 46, 130, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(settings_id)), instance, nullptr);
       state->status = CreateWindowA("STATIC", "Connect a Kinect v2, then select Start.",
           WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 79, 900, 82, hwnd, nullptr, instance, nullptr);
-      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view || !state->measure_toggle || !state->record || !state->replay || !state->reconnect || !state->settings_button) return -1;
-      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view, state->measure_toggle, state->record, state->replay, state->reconnect, state->settings_button})
+      state->pause = CreateWindowA("BUTTON", "Pause", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          12, 165, 84, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(pause_id)), instance, nullptr);
+      state->previous = CreateWindowA("BUTTON", "Prev frame", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          104, 165, 94, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(previous_id)), instance, nullptr);
+      state->next = CreateWindowA("BUTTON", "Next frame", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          206, 165, 94, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(next_id)), instance, nullptr);
+      state->timeline = CreateWindowA(TRACKBAR_CLASSA, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_NOTICKS,
+          308, 165, 610, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(timeline_id)), instance, nullptr);
+      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view || !state->measure_toggle || !state->record || !state->replay || !state->reconnect || !state->settings_button || !state->pause || !state->previous || !state->next || !state->timeline) return -1;
+      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view, state->measure_toggle, state->record, state->replay, state->reconnect, state->settings_button, state->pause, state->previous, state->next, state->timeline})
         SendMessageA(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
       SendMessageA(state->device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
       SendMessageA(state->device, CB_SETCURSEL, 0, 0);
@@ -945,6 +1026,13 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         state->orbit.reset();
         state->sensor.start(selectedSerial(*state), selectedBackend(*state),
             SendMessageA(state->reconnect, BM_GETCHECK, 0, 0) == BST_CHECKED, state->capture_settings);
+      }
+      if (!state->closing && LOWORD(wparam) == pause_id && HIWORD(wparam) == BN_CLICKED) state->sensor.togglePlayback();
+      if (!state->closing && (LOWORD(wparam) == previous_id || LOWORD(wparam) == next_id) && HIWORD(wparam) == BN_CLICKED)
+      {
+        leaveMeasurement(*state);
+        state->sensor.stepPlayback(LOWORD(wparam) == next_id);
+        InvalidateRect(hwnd, nullptr, FALSE);
       }
       if (!state->closing && LOWORD(wparam) == settings_id && HIWORD(wparam) == BN_CLICKED) showCaptureSettings(hwnd, *state);
       if (!state->closing && LOWORD(wparam) == record_id && HIWORD(wparam) == BN_CLICKED) openRecording(hwnd, *state, true);
@@ -974,6 +1062,16 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       }
       update(hwnd, *state);
       return 0;
+    case WM_HSCROLL:
+      if (!state->closing && reinterpret_cast<HWND>(lparam) == state->timeline)
+      {
+        leaveMeasurement(*state);
+        state->sensor.seekPlayback(static_cast<size_t>(SendMessageA(state->timeline, TBM_GETPOS, 0, 0)));
+        update(hwnd, *state);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+      }
+      break;
     case WM_LBUTTONDOWN:
       if (state->measurement && !state->closing)
       {
@@ -1029,6 +1127,8 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case WM_SIZE:
       if (state->status) MoveWindow(state->status, 12, 79,
           (std::max)(0, int(LOWORD(lparam)) - 24), 82, TRUE);
+      if (state->timeline) MoveWindow(state->timeline, 308, 165,
+          (std::max)(0, int(LOWORD(lparam)) - 320), 28, TRUE);
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     case WM_GETMINMAXINFO:
@@ -1124,6 +1224,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR command, int show)
     std::istringstream input(encoded.str(), std::ios::binary);
     return codec.readBlock(input, frame.data, recording::depth_bytes) ? 0 : 3;
   }
+  INITCOMMONCONTROLSEX controls{sizeof(INITCOMMONCONTROLSEX), ICC_BAR_CLASSES};
+  if (!InitCommonControlsEx(&controls)) return 1;
   SetProcessDPIAware();
   WNDCLASSA wc{};
   wc.lpfnWndProc = windowProc;

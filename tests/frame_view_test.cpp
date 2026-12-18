@@ -3,6 +3,7 @@
 #include "data_export.h"
 #include "measurement.h"
 #include "recording.h"
+#include "playback.h"
 #include "stream_health.h"
 #include "capture_settings.h"
 #include <sstream>
@@ -372,6 +373,66 @@ int main()
   std::istringstream block_input(block.str(), std::ios::binary);
   if (!decoder.readBlock(block_input, read.depth.data, rec::depth_bytes) ||
       std::memcmp(read.depth.data, written.depth.data, rec::depth_bytes)) return 61;
-  std::cout << "Portable viewer conversions, exports, projection, measurements, recording, health, settings and lossless compression passed\n";
+  // Indexing reads headers and skips payloads, supporting both format versions.
+  const auto never_cancel = []{ return false; };
+  std::istringstream legacy_index_input(bytes, std::ios::binary);
+  if (!rec::readHeader(legacy_index_input, replay_ir, replay_color, version) || version != rec::Version::v1) return 62;
+  auto legacy_index = rec::buildIndex(legacy_index_input, version, never_cancel);
+  if (legacy_index.status != rec::IndexStatus::complete || legacy_index.entries.size() != 2 ||
+      legacy_index.entries[0].offset != static_cast<std::streamoff>(header_size) ||
+      legacy_index.entries[1].offset != static_cast<std::streamoff>(header_size+record_size) ||
+      rec::readIndexedSet(legacy_index_input, legacy_index.entries[1], read, version, decoder) != rec::ReadResult::frame ||
+      read.delta_us != 33333 ||
+      rec::readIndexedSet(legacy_index_input, legacy_index.entries[0], read, version, decoder) != rec::ReadResult::frame ||
+      read.delta_us != 0) return 63;
+  std::istringstream v2_index_input(packed, std::ios::binary);
+  if (!rec::readHeader(v2_index_input, replay_ir, replay_color, version) || version != rec::Version::v2) return 64;
+  auto v2_index = rec::buildIndex(v2_index_input, version, never_cancel);
+  if (v2_index.status != rec::IndexStatus::complete || v2_index.entries.size() != 2 ||
+      v2_index.entries[1].delta_us != 33333 ||
+      rec::readIndexedSet(v2_index_input, v2_index.entries[1], read, version, decoder) != rec::ReadResult::frame ||
+      read.delta_us != 33333 ||
+      rec::readIndexedSet(v2_index_input, v2_index.entries[0], read, version, decoder) != rec::ReadResult::frame ||
+      read.delta_us != 0) return 65;
+  // A truncated tail leaves the earlier complete frame seekable.
+  std::istringstream index_truncated(packed.substr(0, packed.size()-2), std::ios::binary);
+  if (!rec::readHeader(index_truncated, replay_ir, replay_color, version)) return 66;
+  auto recovered = rec::buildIndex(index_truncated, version, never_cancel);
+  if (recovered.status != rec::IndexStatus::incomplete || recovered.entries.size() != 1 ||
+      rec::readIndexedSet(index_truncated, recovered.entries[0], read, version, decoder) != rec::ReadResult::frame) return 67;
+  std::istringstream index_bad(bad_packed, std::ios::binary);
+  if (!rec::readHeader(index_bad, replay_ir, replay_color, version)) return 68;
+  auto rejected = rec::buildIndex(index_bad, version, never_cancel);
+  if (rejected.status != rec::IndexStatus::incomplete || !rejected.entries.empty()) return 69;
+  std::istringstream index_limited(packed, std::ios::binary);
+  if (!rec::readHeader(index_limited, replay_ir, replay_color, version)) return 70;
+  auto limited = rec::buildIndex(index_limited, version, never_cancel, 1);
+  if (limited.status != rec::IndexStatus::limit || limited.entries.size() != 1) return 71;
+  std::istringstream index_cancelled(packed, std::ios::binary);
+  if (!rec::readHeader(index_cancelled, replay_ir, replay_color, version) ||
+      rec::buildIndex(index_cancelled, version, []{ return true; }).status != rec::IndexStatus::cancelled) return 72;
+  // Transport rejects outdated decode results after a seek and never wraps
+  // on stepping. Resume at the last frame explicitly restarts from frame 1.
+  PlaybackCursor cursor;
+  if (cursor.next()) return 73;
+  cursor.begin(3, false);
+  if (cursor.next() != 0u || !cursor.publish(0, cursor.generation) || cursor.next() != 1u) return 74;
+  const auto stale_generation = cursor.generation;
+  cursor.toggle();
+  if (!cursor.paused || cursor.next() || cursor.publish(1, stale_generation)) return 75;
+  cursor.step(true);
+  const auto stepping_generation = cursor.generation;
+  cursor.seek(2);
+  if (cursor.publish(1, stepping_generation) || !cursor.publish(2, cursor.generation) ||
+      !cursor.paused || cursor.next()) return 76;
+  cursor.step(true);
+  if (cursor.next() != 2u || !cursor.publish(2, cursor.generation)) return 77;
+  cursor.toggle();
+  if (cursor.paused || cursor.next() != 0u || !cursor.publish(0, cursor.generation)) return 78;
+  cursor.step(false);
+  if (cursor.next() != 0u || !cursor.publish(0, cursor.generation)) return 79;
+  cursor.seek(9999);
+  if (cursor.next() != 2u) return 80;
+  std::cout << "Portable viewer conversions, exports, projection, measurements, recording, health, settings, compression and playback passed\n";
   return 0;
 }
