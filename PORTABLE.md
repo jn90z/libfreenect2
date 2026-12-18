@@ -15,6 +15,10 @@ Maintainer: Joseph Niksa ([@jn90z](https://github.com/jn90z)).
 
 8. Click **Measure** after receiving registered depth. The displayed image freezes while capture can continue. Click two points in the registered image to see camera-axis Z and straight-line 3D separation in millimeters. Each selected point also shows range from the camera origin; invalid or out-of-range samples are rejected. **Clear points** clears selections; a third valid click starts a new pair. **Exit measure** returns to camera views. The snapshot menu exports the frozen frame while measuring. Measurements use factory calibration and are estimates, not calibrated metrology.
 
+9. With the viewer idle, select **Record...**, choose a writable destination and capture color, infrared and depth to a `.k2rec` file. **Stop** closes the file. Select **Play file...** when idle to replay without a Kinect; the same camera views, snapshots, point cloud and measurement tools work on recorded data. Playback follows captured host timing on a best-effort basis (gaps are capped at five seconds). The file retains factory calibration and per-stream timestamps and sequence numbers. It stores complete listener frame sets, not hardware-triggered simultaneous exposures. Incomplete final records are rejected; complete preceding records remain playable.
+
+**Storage:** K2REC v1 is uncompressed (~10 MB per complete set, ~18 GB/min at 30 FPS). Use a fast SSD with ample free space; disk speed can reduce capture rate. There is no compression, seeking or playback pause yet. Stop and reopen to restart playback. The format is for this viewer, not Protonect raw USB dumps.
+
 The viewer offers CPU and any compiled OpenCL/CUDA depth backends. A selected backend must initialize successfully; if not, select CPU. OpenGL remains a Protonect-only option for now. Run `Protonect.exe --list-pipelines` to list compiled backends (not runtime GPU availability); `dump` is library-only and is not a viewer selection. See `licenses/CREDITS.md` for provenance. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
 
 ## Portability

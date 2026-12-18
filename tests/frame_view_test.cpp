@@ -2,6 +2,7 @@
 #include "snapshot_bmp.h"
 #include "data_export.h"
 #include "measurement.h"
+#include "recording.h"
 #include <sstream>
 #include <limits>
 #include <iostream>
@@ -174,6 +175,64 @@ int main()
   if (session.first() || session.second()) return 32;
   if (!session.select({0,0}) || !session.select({101,0}) ||
       std::abs(distanceMm(*session.first(),*session.second()) - std::hypot(2.02,1.0)*1000) > 0.01) return 33;
-  std::cout << "Portable viewer conversions, exports, projection and frozen measurements passed\n";
+  // Recording stores decoded pixels, not display-normalized IR or depth.
+  namespace rec = recording;
+  rec::FrameSet written;
+  std::memset(written.color.data, 0x55, rec::color_bytes);
+  written.color.format = Frame::RGBX;
+  written.color.timestamp = 123;
+  written.color.sequence = 42;
+  std::memcpy(written.depth.data, samples.data(), rec::depth_bytes);
+  std::memset(written.ir.data, 0, rec::depth_bytes);
+  const float ir_sample = 65535.0f;
+  std::memcpy(written.ir.data, &ir_sample, 4);
+  written.ir.sequence = 41;
+  color_params.mx_x0y3 = 0.123f;
+  std::ostringstream capture(std::ios::binary);
+  if (!rec::writeHeader(capture, intrinsics, color_params) ||
+      !rec::writeSet(capture, 0, written.color, written.depth, written.ir) ||
+      !rec::writeSet(capture, 33333, written.color, written.depth, written.ir) ||
+      !rec::finish(capture)) return 34;
+  const auto bytes = capture.str();
+  constexpr size_t header_size = 8 + 35 * 4;
+  constexpr size_t record_size = 9 + 36 + rec::payload_bytes;
+  if (bytes.size() != header_size + 2 * record_size + 1) return 35;
+  std::istringstream playback(bytes, std::ios::binary);
+  decltype(intrinsics) replay_ir{};
+  decltype(color_params) replay_color{};
+  rec::FrameSet read;
+  if (!rec::readHeader(playback, replay_ir, replay_color) ||
+      replay_ir.fx != intrinsics.fx || replay_color.mx_x0y3 != color_params.mx_x0y3 ||
+      rec::readSet(playback, read) != rec::ReadResult::frame || read.delta_us != 0 ||
+      read.color.format != Frame::RGBX || read.color.timestamp != 123 || read.color.sequence != 42 ||
+      read.ir.sequence != 41 ||
+      std::memcmp(read.color.data, written.color.data, rec::color_bytes) ||
+      std::memcmp(read.depth.data, written.depth.data, rec::depth_bytes) ||
+      std::memcmp(read.ir.data, written.ir.data, rec::depth_bytes) ||
+      rec::readSet(playback, read) != rec::ReadResult::frame || read.delta_us != 33333 ||
+      rec::readSet(playback, read) != rec::ReadResult::end) return 36;
+  std::istringstream truncated(bytes.substr(0, bytes.size()-2), std::ios::binary);
+  if (!rec::readHeader(truncated, replay_ir, replay_color) ||
+      rec::readSet(truncated, read) != rec::ReadResult::frame ||
+      rec::readSet(truncated, read) != rec::ReadResult::invalid) return 37;
+  std::istringstream missing_footer(bytes.substr(0, header_size + record_size), std::ios::binary);
+  if (!rec::readHeader(missing_footer, replay_ir, replay_color) ||
+      rec::readSet(missing_footer, read) != rec::ReadResult::frame ||
+      rec::readSet(missing_footer, read) != rec::ReadResult::invalid) return 38;
+  std::string damaged = bytes.substr(0, header_size + 13);
+  damaged[header_size + 9] = 0; // invalid color format
+  std::istringstream corrupt(damaged, std::ios::binary);
+  if (!rec::readHeader(corrupt, replay_ir, replay_color) ||
+      rec::readSet(corrupt, read) != rec::ReadResult::invalid) return 39;
+  damaged[0] = 'X';
+  std::istringstream bad_header(damaged, std::ios::binary);
+  if (rec::readHeader(bad_header, replay_ir, replay_color)) return 40;
+  std::ostringstream invalid_capture;
+  replay_ir.fx = 0;
+  written.depth.status = 1;
+  if (rec::writeHeader(invalid_capture, replay_ir, replay_color) ||
+      rec::writeSet(invalid_capture, 0, written.color, written.depth, written.ir) ||
+      !invalid_capture.str().empty()) return 41;
+  std::cout << "Portable viewer conversions, exports, projection, frozen measurements and recording passed\n";
   return 0;
 }

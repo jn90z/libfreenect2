@@ -13,6 +13,7 @@
 #include "snapshot_bmp.h"
 #include "data_export.h"
 #include "measurement.h"
+#include "recording.h"
 #include <sstream>
 #include <iomanip>
 #include <array>
@@ -50,6 +51,8 @@ constexpr int backend_id = 105;
 constexpr int cloud_id = 106;
 constexpr int reset_view_id = 107;
 constexpr int measure_id = 108;
+constexpr int record_id = 109;
+constexpr int replay_id = 110;
 constexpr int preview_top = 132;
 constexpr UINT_PTR refresh_timer = 1;
 
@@ -64,6 +67,55 @@ struct Preview
   unsigned fps = 0;
   uint64_t frame_sets = 0;
   uint64_t invalid_frames = 0;
+  uint64_t recorded_sets = 0;
+};
+
+// Live and offline streams use the same conversion and registration path.
+class PreviewBuilder
+{
+public:
+  PreviewBuilder(Freenect2Device::IrCameraParams ir, Freenect2Device::ColorCameraParams color)
+    : ir_(ir), color_(color), registration_(ir, color) {}
+  std::shared_ptr<Preview> build(const FrameMap &frames)
+  {
+    auto preview = std::make_shared<Preview>();
+    constexpr std::array<Frame::Type, 3> types{Frame::Color, Frame::Depth, Frame::Ir};
+    for (size_t i = 0; i < types.size(); ++i)
+    {
+      const auto found = frames.find(types[i]);
+      if (found == frames.end() || !found->second ||
+          !convertFrame(*found->second, types[i], preview->images[i]))
+        ++invalid_frames_;
+    }
+    // Preserve the decoded depth samples before the listener releases them.
+    if (!preview->images[1].pixels.empty())
+      copyDepth(*frames.at(Frame::Depth), preview->raw_depth);
+    if (!preview->images[0].pixels.empty() && !preview->images[1].pixels.empty())
+    {
+      registration_.apply(frames.at(Frame::Color), frames.at(Frame::Depth), &undistorted_,
+                         &registered_, true, &bigdepth_, color_map_.data());
+      if (convertFrame(registered_, Frame::Color, preview->images[3], true))
+      {
+        copyDepth(undistorted_, preview->undistorted_depth);
+        preview->ir = ir_;
+        preview->color = color_;
+        // One sample in each 2x2 block for the interactive preview. Export
+        // still uses the full resolution of the retained depth snapshot.
+        preview->cloud = sampleCloud(registration_, undistorted_, preview->images[3], 2);
+      }
+    }
+    preview->invalid_frames = invalid_frames_;
+    return preview;
+  }
+private:
+  Freenect2Device::IrCameraParams ir_;
+  Freenect2Device::ColorCameraParams color_;
+  Registration registration_;
+  Frame undistorted_{512,424,4,nullptr,Frame::Float};
+  Frame registered_{512,424,4,nullptr,Frame::BGRX};
+  Frame bigdepth_{1920,1082,4,nullptr,Frame::Float};
+  std::vector<int> color_map_ = std::vector<int>(512 * 424);
+  uint64_t invalid_frames_ = 0;
 };
 
 struct SensorSnapshot
@@ -83,6 +135,9 @@ public:
 
   void start(std::string serial, std::string backend) { launch(false, std::move(serial), std::move(backend)); }
   void refresh() { launch(true, {}, {}); }
+  void record(std::string serial, std::string backend, std::filesystem::path path)
+  { launch(false, std::move(serial), std::move(backend), std::move(path)); }
+  void replay(std::filesystem::path path) { launch(false, {}, {}, std::move(path), true); }
 
   SensorSnapshot snapshot()
   {
@@ -91,18 +146,19 @@ public:
   }
 
 private:
-  void launch(bool scan_only, std::string serial, std::string backend)
+  void launch(bool scan_only, std::string serial, std::string backend,
+              std::filesystem::path path = {}, bool playback = false)
   {
     if (running()) return;
     join();
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!scan_only) latest_.reset();
-      status_ = "Searching for Kinect v2...";
+      status_ = playback ? "Opening recording..." : "Searching for Kinect v2...";
     }
     stop_ = false;
     running_ = true;
-    try { worker_ = std::thread(&SensorWorker::run, this, scan_only, std::move(serial), std::move(backend)); }
+    try { worker_ = std::thread(&SensorWorker::run, this, scan_only, std::move(serial), std::move(backend), std::move(path), playback); }
     catch (...) { running_ = false; setStatus("Unable to start sensor worker."); }
   }
 
@@ -125,15 +181,19 @@ private:
     status_ = std::move(status);
   }
 
-  void run(bool scan_only, std::string serial, std::string backend)
+  void run(bool scan_only, std::string serial, std::string backend, std::filesystem::path path, bool playback)
   {
-    try { capture(scan_only, std::move(serial), std::move(backend)); }
+    try
+    {
+      if (playback) play(path);
+      else capture(scan_only, std::move(serial), std::move(backend), path);
+    }
     catch (const std::exception &e) { setStatus(std::string("Sensor error: ") + e.what()); }
     catch (...) { setStatus("Unexpected sensor error."); }
     running_ = false;
   }
 
-  void capture(bool scan_only, std::string serial, std::string backend)
+  void capture(bool scan_only, std::string serial, std::string backend, const std::filesystem::path &path)
   {
     // The context owns devices and the pipeline; keep the listener alive
     // until the context has drained and closed its device.
@@ -192,12 +252,24 @@ private:
     // reused for the entire capture session to avoid per-frame allocations.
     const auto ir_params = device->getIrCameraParams();
     const auto color_params = device->getColorCameraParams();
-    Registration registration(ir_params, color_params);
-    Frame undistorted(512, 424, 4, nullptr, Frame::Float);
-    Frame registered(512, 424, 4, nullptr, Frame::BGRX);
-    Frame bigdepth(1920, 1082, 4, nullptr, Frame::Float);
-    std::vector<int> color_map(512 * 424);
-    const std::string streaming = "Kinect " + serial + " | Firmware " + device->getFirmwareVersion() + " | Depth: " + backend;
+    PreviewBuilder builder(ir_params, color_params);
+    std::ofstream recording_file;
+    const bool recording_requested = !path.empty();
+    if (recording_requested)
+    {
+      recording_file.open(path, std::ios::binary | std::ios::trunc);
+      if (!recording_file || !recording::writeHeader(recording_file, ir_params, color_params))
+      {
+        device->stop();
+        device->close();
+        setStatus("Could not create recording or invalid sensor calibration.");
+        return;
+      }
+    }
+    uint64_t recorded = 0;
+    bool write_failed = false;
+    auto last_recorded = Clock::now();
+    const std::string streaming = "Kinect " + serial + " | Firmware " + device->getFirmwareVersion() + " | Depth: " + backend + (recording_requested ? " | RECORDING" : "");
     setStatus(streaming);
     auto last_frame = Clock::now();
     auto fps_start = last_frame;
@@ -205,7 +277,6 @@ private:
     unsigned fps = 0;
     bool timed_out = false;
     uint64_t frame_sets = 0;
-    uint64_t invalid_frames = 0;
     while (!stop_)
     {
       FrameMap frames;
@@ -225,31 +296,20 @@ private:
         FrameMap &frames;
         ~Release() { listener.release(frames); }
       } release{listener, frames};
-      auto preview = std::make_shared<Preview>();
-      constexpr std::array<Frame::Type, 3> types{Frame::Color, Frame::Depth, Frame::Ir};
-      for (size_t i = 0; i < types.size(); ++i)
+      const auto received = Clock::now();
+      auto preview = builder.build(frames);
+      if (recording_requested && !preview->images[0].pixels.empty() &&
+          !preview->images[1].pixels.empty() && !preview->images[2].pixels.empty())
       {
-        const auto found = frames.find(types[i]);
-        if (found == frames.end() || !found->second ||
-            !convertFrame(*found->second, types[i], preview->images[i]))
-          ++invalid_frames;
-      }
-      // Preserve the decoded depth samples before the listener releases them.
-      if (!preview->images[1].pixels.empty())
-        copyDepth(*frames.at(Frame::Depth), preview->raw_depth);
-      if (!preview->images[0].pixels.empty() && !preview->images[1].pixels.empty())
-      {
-        registration.apply(frames.at(Frame::Color), frames.at(Frame::Depth), &undistorted,
-                           &registered, true, &bigdepth, color_map.data());
-        if (convertFrame(registered, Frame::Color, preview->images[3], true))
+        const auto delta = recorded ? std::chrono::duration_cast<std::chrono::microseconds>(received-last_recorded).count() : 0;
+        if (!recording::writeSet(recording_file, static_cast<uint64_t>(delta),
+                                 *frames.at(Frame::Color), *frames.at(Frame::Depth), *frames.at(Frame::Ir)))
         {
-          copyDepth(undistorted, preview->undistorted_depth);
-          preview->ir = ir_params;
-          preview->color = color_params;
-          // One sample in each 2x2 block for the interactive preview. Export
-          // still uses the full resolution of the retained depth snapshot.
-          preview->cloud = sampleCloud(registration, undistorted, preview->images[3], 2);
+          write_failed = true;
+          break;
         }
+        last_recorded = received;
+        ++recorded;
       }
       last_frame = Clock::now();
       ++frame_count;
@@ -262,7 +322,7 @@ private:
       }
       preview->fps = fps;
       preview->frame_sets = ++frame_sets;
-      preview->invalid_frames = invalid_frames;
+      preview->recorded_sets = recorded;
       {
         std::lock_guard<std::mutex> lock(mutex_);
         latest_ = std::move(preview);
@@ -271,7 +331,56 @@ private:
     setStatus("Closing sensor...");
     device->stop();
     device->close();
-    setStatus(timed_out ? "Stream timed out. Check sensor and reconnect." : "Stopped.");
+    if (recording_requested)
+    {
+      if (!write_failed && !recording::finish(recording_file)) write_failed = true;
+      recording_file.close();
+      if (!recording_file) write_failed = true;
+      setStatus(write_failed ? "Recording write failed; only complete frame sets may be recoverable." :
+          (timed_out ? "Sensor timed out. " : "Stopped. ") + std::to_string(recorded) + " frame sets saved.");
+    }
+    else setStatus(timed_out ? "Stream timed out. Check sensor and reconnect." : "Stopped.");
+  }
+
+  void play(const std::filesystem::path &path)
+  {
+    std::ifstream input(path, std::ios::binary);
+    Freenect2Device::IrCameraParams ir{};
+    Freenect2Device::ColorCameraParams color{};
+    if (!recording::readHeader(input, ir, color))
+    {
+      setStatus("Invalid or unsupported K2REC recording.");
+      return;
+    }
+    PreviewBuilder builder(ir, color);
+    recording::FrameSet set;
+    const FrameMap frames{{Frame::Color, &set.color}, {Frame::Depth, &set.depth}, {Frame::Ir, &set.ir}};
+    uint64_t count = 0;
+    auto previous = Clock::now();
+    while (!stop_)
+    {
+      const auto result = recording::readSet(input, set);
+      if (result != recording::ReadResult::frame)
+      {
+        setStatus((result == recording::ReadResult::end ? "Playback complete: " :
+                   "Recording incomplete or corrupt; recovered frame sets: ") + std::to_string(count));
+        return;
+      }
+      // Bound waits for damaged files and long capture gaps. Stop remains responsive.
+      const auto due = previous + std::chrono::microseconds((std::min)(set.delta_us, uint64_t{5000000}));
+      while (!stop_ && count && Clock::now() < due)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      if (stop_) break;
+      previous = Clock::now();
+      auto preview = builder.build(frames);
+      preview->frame_sets = ++count;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latest_ = std::move(preview);
+        status_ = "Playback | Frame " + std::to_string(count);
+      }
+    }
+    setStatus("Playback stopped.");
   }
 
   std::atomic<bool> stop_{false};
@@ -296,6 +405,8 @@ struct Window
   HWND cloud_toggle = nullptr;
   HWND reset_view = nullptr;
   HWND measure_toggle = nullptr;
+  HWND record = nullptr;
+  HWND replay = nullptr;
   std::shared_ptr<const Preview> measurement_preview;
   std::unique_ptr<MeasurementSession> measurement;
   bool invalid_point = false;
@@ -398,11 +509,11 @@ void toggleMeasurement(HWND hwnd, Window &state)
   }
 }
 
-std::string measurementStatus(const Window &state, bool running)
+std::string measurementStatus(const Window &state, bool running, const std::string &source_status)
 {
   std::ostringstream out;
   out << "Frozen frame " << state.measurement_preview->frame_sets
-      << (running ? " | Capture continues in background" : " | Capture stopped") << "\r\n";
+      << (running ? (source_status.find("RECORDING") != std::string::npos ? " | RECORDING continues" : " | Source continues in background") : " | " + source_status) << "\r\n";
   if (state.invalid_point)
     out << "Invalid depth at selection. Choose a valid point (0.5-4.5 m).";
   else
@@ -545,6 +656,33 @@ void saveSnapshot(HWND hwnd, const Window &state)
   }
 }
 
+void openRecording(HWND hwnd, Window &state, bool save)
+{
+  if (state.sensor.running()) return;
+  wchar_t path[32768]{};
+  if (save) std::wcsncpy(path, L"kinect-capture.k2rec", sizeof(path)/sizeof(path[0])-1);
+  OPENFILENAMEW dialog{};
+  dialog.lStructSize = sizeof(dialog);
+  dialog.hwndOwner = hwnd;
+  dialog.lpstrFilter = L"Kinect recording (*.k2rec)\0*.k2rec\0\0";
+  dialog.lpstrFile = path;
+  dialog.nMaxFile = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
+  dialog.lpstrDefExt = L"k2rec";
+  dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR |
+      (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+  if (save)
+  {
+    if (MessageBoxA(hwnd, "Uncompressed capture can use about 18 GB per minute at 30 FPS. Select a fast drive with sufficient free space.",
+                    "Record Kinect", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK ||
+        !GetSaveFileNameW(&dialog)) return;
+  }
+  else if (!GetOpenFileNameW(&dialog)) return;
+  leaveMeasurement(state);
+  state.orbit.reset();
+  if (save) state.sensor.record(selectedSerial(state), selectedBackend(state), path);
+  else state.sensor.replay(path);
+}
+
 void update(HWND hwnd, Window &state)
 {
   const auto snapshot = state.sensor.snapshot();
@@ -554,14 +692,17 @@ void update(HWND hwnd, Window &state)
   if (running && snapshot.preview && status.rfind("Kinect ", 0) == 0)
     status += " | " + std::to_string(snapshot.preview->fps) + " FPS\r\n" +
         std::to_string(snapshot.preview->frame_sets) + " frame sets | " +
-        std::to_string(snapshot.preview->invalid_frames) + " rejected/missing frames";
-  if (state.measurement) status = measurementStatus(state, running);
+        std::to_string(snapshot.preview->invalid_frames) + " rejected/missing frames" +
+        (status.find("RECORDING") != std::string::npos ? " | " + std::to_string(snapshot.preview->recorded_sets) + " saved" : "");
+  if (state.measurement) status = measurementStatus(state, running, status);
   if (status != state.status_text)
   {
     state.status_text = status;
     SetWindowTextA(state.status, status.c_str());
   }
   EnableWindow(state.start, !running && !state.closing);
+  EnableWindow(state.record, !running && !state.closing);
+  EnableWindow(state.replay, !running && !state.closing);
   EnableWindow(state.stop, running && !state.closing);
   EnableWindow(state.device, !running && !state.closing);
   EnableWindow(state.backend, !running && !state.closing);
@@ -620,10 +761,14 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
           438, 46, 100, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(reset_view_id)), instance, nullptr);
       state->measure_toggle = CreateWindowA("BUTTON", "Measure", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
           546, 46, 100, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(measure_id)), instance, nullptr);
+      state->record = CreateWindowA("BUTTON", "Record...", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          648, 12, 96, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(record_id)), instance, nullptr);
+      state->replay = CreateWindowA("BUTTON", "Play file...", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          752, 12, 96, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(replay_id)), instance, nullptr);
       state->status = CreateWindowA("STATIC", "Connect a Kinect v2, then select Start.",
           WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 79, 650, 48, hwnd, nullptr, instance, nullptr);
-      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view || !state->measure_toggle) return -1;
-      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view, state->measure_toggle})
+      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view || !state->measure_toggle || !state->record || !state->replay) return -1;
+      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view, state->measure_toggle, state->record, state->replay})
         SendMessageA(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
       SendMessageA(state->device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
       SendMessageA(state->device, CB_SETCURSEL, 0, 0);
@@ -648,6 +793,8 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         state->orbit.reset();
         state->sensor.start(selectedSerial(*state), selectedBackend(*state));
       }
+      if (!state->closing && LOWORD(wparam) == record_id && HIWORD(wparam) == BN_CLICKED) openRecording(hwnd, *state, true);
+      if (!state->closing && LOWORD(wparam) == replay_id && HIWORD(wparam) == BN_CLICKED) openRecording(hwnd, *state, false);
       if (LOWORD(wparam) == stop_id && HIWORD(wparam) == BN_CLICKED) state->sensor.stop();
       if (!state->closing && LOWORD(wparam) == refresh_id && HIWORD(wparam) == BN_CLICKED) state->sensor.refresh();
       if (!state->closing && LOWORD(wparam) == snapshot_id && HIWORD(wparam) == BN_CLICKED) saveSnapshot(hwnd, *state);
@@ -731,7 +878,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     case WM_GETMINMAXINFO:
-      reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize = {720, 480};
+      reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize = {890, 480};
       return 0;
     case WM_PAINT:
     {
