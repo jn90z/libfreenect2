@@ -186,6 +186,10 @@ The build runner already has Windows system components; successful smoke tests a
 
 For issues include the branch/commit, artifact or build ID, Windows/Linux version, USB controller, device/driver configuration, selected backend and diagnostics. See the [upstream troubleshooting wiki](https://github.com/OpenKinect/libfreenect2/wiki/Troubleshooting) for protocol and hardware background.
 
+## C++ ownership and compatibility
+
+`Frame` and `PacketPipeline` are explicitly non-copyable and non-movable: their historical implicit shallow copies could duplicate owning pointers and cause double deletion. Keep them at stable addresses and transfer ownership through pointers (for example `std::unique_ptr<Frame>` or a new pipeline passed to `openDevice`). To duplicate pixel data, allocate a separate frame and explicitly copy its pixels and metadata. This is a deliberate source-compatibility tightening for previously unsafe code; public object layout is unchanged. `FrameListener` callbacks and pipeline transfer rules remain unchanged.
+
 ## Source organization
 
 | Path | Purpose |

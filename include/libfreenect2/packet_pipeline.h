@@ -61,6 +61,13 @@ public:
   PacketPipeline();
   virtual ~PacketPipeline();
 
+  // A pipeline owns its processors, parsers and their worker lifetimes.
+  // Transfer the owning pointer to openDevice(), never copy the object.
+  PacketPipeline(const PacketPipeline &) = delete;
+  PacketPipeline &operator=(const PacketPipeline &) = delete;
+  PacketPipeline(PacketPipeline &&) = delete;
+  PacketPipeline &operator=(PacketPipeline &&) = delete;
+
   /** Check initial processor health before starting streams. Not a live health probe. */
   bool good() const;
 

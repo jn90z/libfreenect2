@@ -1,4 +1,7 @@
 #include <libfreenect2/frame_listener_impl.h>
+#include <libfreenect2/packet_pipeline.h>
+#include <libfreenect2/registration.h>
+#include <type_traits>
 #include <iostream>
 #include <memory>
 #include <limits>
@@ -13,6 +16,17 @@
 namespace
 {
 using namespace libfreenect2;
+
+template<class T>
+constexpr bool singleOwner = !std::is_copy_constructible_v<T> &&
+    !std::is_copy_assignable_v<T> && !std::is_move_constructible_v<T> &&
+    !std::is_move_assignable_v<T>;
+static_assert(singleOwner<Frame>, "Frame allocations must have a single owner");
+static_assert(singleOwner<PacketPipeline>, "Pipeline components must have a single owner");
+static_assert(singleOwner<CpuPacketPipeline>, "Derived pipelines inherit ownership restrictions");
+static_assert(singleOwner<DumpPacketPipeline>, "Dump pipelines inherit ownership restrictions");
+static_assert(singleOwner<SyncMultiFrameListener>, "Listener state must have a single owner");
+static_assert(singleOwner<Registration>, "Registration state must have a single owner");
 
 // Model the real pipeline: RGB arrives independently, while IR/depth come
 // from the same decoder. Validate both ownership and immutable delivered data

@@ -88,6 +88,14 @@ class LIBFREENECT2_API Frame
   Frame(size_t width, size_t height, size_t bytes_per_pixel, unsigned char *data_, Format format_);
   virtual ~Frame();
 
+  // The owning allocation must have exactly one owner. A shallow copy
+  // would duplicate rawdata and cause double deletion; moving would also
+  // invalidate addresses retained by decoder/listener callbacks.
+  Frame(const Frame &) = delete;
+  Frame &operator=(const Frame &) = delete;
+  Frame(Frame &&) = delete;
+  Frame &operator=(Frame &&) = delete;
+
   protected:
   unsigned char* rawdata; ///< Unaligned start of #data.
 };
