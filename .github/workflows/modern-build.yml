@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev libturbojpeg0-dev libglfw3-dev libgl1-mesa-dev ninja-build
+      - run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev libturbojpeg0-dev libglfw3-dev libgl1-mesa-dev libzstd-dev ninja-build
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF -DENABLE_OPENCL=OFF -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
@@ -22,7 +22,7 @@ jobs:
       - name: Install dependencies
         shell: pwsh
         run: |
-          & vcpkg install libusb:x64-windows 'libjpeg-turbo[turbojpeg]:x64-windows' glfw3:x64-windows
+          & vcpkg install libusb:x64-windows 'libjpeg-turbo[turbojpeg]:x64-windows' glfw3:x64-windows zstd:x64-windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Configure
         shell: pwsh
@@ -50,7 +50,7 @@ jobs:
           }
           $share = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/share"
           # Include notices for transitive dependencies as well as direct ports.
-          foreach ($port in @('libusb','libjpeg-turbo','glfw3')) {
+          foreach ($port in @('libusb','libjpeg-turbo','glfw3','zstd')) {
             if (!(Test-Path "$share/$port/copyright")) { throw "Missing dependency notice: $port" }
           }
           New-Item -ItemType Directory -Force portable/licenses/vcpkg | Out-Null
@@ -63,6 +63,7 @@ jobs:
           foreach ($file in @('KinectV2Viewer.exe','Protonect.exe','freenect2.dll','libusb-1.0.dll','turbojpeg.dll','glfw3.dll')) {
             if (!(Test-Path "portable/$file" -PathType Leaf)) { throw "Missing portable binary: $file" }
           }
+          if (!(Get-ChildItem portable -File -Filter '*zstd*.dll')) { throw 'Missing packaged Zstandard DLL' }
           & vcpkg list | Out-File portable/dependency-versions.txt -Encoding utf8
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $root = (Resolve-Path portable).Path

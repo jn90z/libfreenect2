@@ -312,6 +312,66 @@ int main()
   settings.depth = depth_presets.size();
   if (applyCaptureSettings(invalid_device, FakeConfig{}, settings) ||
       invalid_device.configured || invalid_device.exposure_calls) return 51;
-  std::cout << "Portable viewer conversions, exports, projection, measurements, recording, health and settings passed\n";
+  // V2 round trip preserves every bit, including the unused color byte and
+  // invalid float values. A separate v1 test above guarantees old playback.
+  written.depth.status = 0;
+  rec::Codec encoder;
+  std::ostringstream compressed(std::ios::binary);
+  uint64_t stored_bytes = 0;
+  if (!rec::writeHeader(compressed, intrinsics, color_params, rec::Version::v2) ||
+      !rec::writeCompressedSet(compressed, encoder, 0, written.color, written.depth, written.ir, stored_bytes) ||
+      !rec::writeCompressedSet(compressed, encoder, 33333, written.color, written.depth, written.ir, stored_bytes) ||
+      !rec::finish(compressed)) return 52;
+  const std::string packed = compressed.str();
+  if (packed.size() != header_size + stored_bytes + 1 || packed.size() >= bytes.size()/10) return 53;
+  rec::Codec decoder;
+  rec::Version version{};
+  std::istringstream packed_input(packed, std::ios::binary);
+  if (!rec::readHeader(packed_input, replay_ir, replay_color, version) || version != rec::Version::v2 ||
+      rec::readSet(packed_input, read, version, &decoder) != rec::ReadResult::frame ||
+      read.color.sequence != written.color.sequence || read.color.timestamp != written.color.timestamp ||
+      read.color.format != written.color.format ||
+      std::memcmp(read.color.data, written.color.data, rec::color_bytes) ||
+      std::memcmp(read.depth.data, written.depth.data, rec::depth_bytes) ||
+      std::memcmp(read.ir.data, written.ir.data, rec::depth_bytes) ||
+      rec::readSet(packed_input, read, version, &decoder) != rec::ReadResult::frame ||
+      read.delta_us != 33333 || rec::readSet(packed_input, read, version, &decoder) != rec::ReadResult::end) return 54;
+  std::istringstream v1_input(bytes, std::ios::binary);
+  if (!rec::readHeader(v1_input, replay_ir, replay_color, version) || version != rec::Version::v1 ||
+      rec::readSet(v1_input, read, version, &decoder) != rec::ReadResult::frame) return 55;
+  // First frame length begins after marker, delta, format, timestamp, sequence.
+  constexpr size_t first_length = header_size + 9 + 12;
+  uint32_t first_size = 0;
+  std::memcpy(&first_size, packed.data()+first_length, 4);
+  if (first_size < 8 || first_length+4+first_size >= packed.size()) return 56;
+  std::string bad_packed = packed;
+  bad_packed[first_length+4+first_size-1] ^= 1; // checksum corruption
+  std::istringstream checksum_bad(bad_packed, std::ios::binary);
+  if (!rec::readHeader(checksum_bad, replay_ir, replay_color, version) ||
+      rec::readSet(checksum_bad, read, version, &decoder) != rec::ReadResult::invalid) return 57;
+  bad_packed = packed;
+  std::memset(bad_packed.data()+first_length, 0xff, 4); // oversized length
+  std::istringstream oversized(bad_packed, std::ios::binary);
+  if (!rec::readHeader(oversized, replay_ir, replay_color, version) ||
+      rec::readSet(oversized, read, version, &decoder) != rec::ReadResult::invalid) return 58;
+  std::istringstream packed_truncated(packed.substr(0, packed.size()-2), std::ios::binary);
+  if (!rec::readHeader(packed_truncated, replay_ir, replay_color, version) ||
+      rec::readSet(packed_truncated, read, version, &decoder) != rec::ReadResult::frame ||
+      rec::readSet(packed_truncated, read, version, &decoder) != rec::ReadResult::invalid) return 59;
+  // Incompressible data must also round-trip without large expansion.
+  uint32_t random = 0x98765432u;
+  for (size_t i = 0; i < rec::depth_bytes; ++i)
+  {
+    random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+    written.depth.data[i] = static_cast<unsigned char>(random);
+  }
+  std::ostringstream block(std::ios::binary);
+  uint64_t block_bytes = 0;
+  if (!encoder.writeBlock(block, written.depth.data, rec::depth_bytes, block_bytes) ||
+      block_bytes > ZSTD_compressBound(rec::depth_bytes)+4) return 60;
+  std::istringstream block_input(block.str(), std::ios::binary);
+  if (!decoder.readBlock(block_input, read.depth.data, rec::depth_bytes) ||
+      std::memcmp(read.depth.data, written.depth.data, rec::depth_bytes)) return 61;
+  std::cout << "Portable viewer conversions, exports, projection, measurements, recording, health, settings and lossless compression passed\n";
   return 0;
 }

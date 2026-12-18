@@ -1,5 +1,6 @@
 #pragma once
-// K2REC v1: fixed-size decoded frame sets, little-endian IEEE-754 binary32.
+// K2REC v1: raw frame sets. K2REC v2: independent checksummed Zstandard frames.
+// Both use little-endian IEEE-754 binary32, with fixed decoded dimensions.
 // Never serialize C++ structs or allocate from file-controlled dimensions.
 #include "frame_view.h"
 #include <libfreenect2/libfreenect2.hpp>
@@ -7,6 +8,8 @@
 #include <istream>
 #include <ostream>
 #include <limits>
+#include <memory>
+#include <zstd.h>
 
 namespace kinect_viewer
 {
@@ -15,6 +18,8 @@ namespace recording
 using Device = libfreenect2::Freenect2Device;
 using libfreenect2::Frame;
 constexpr char magic[] = "K2REC001";
+constexpr char compressed_magic[] = "K2REC002";
+enum class Version { v1, v2 };
 constexpr size_t color_bytes = 1920 * 1080 * 4;
 constexpr size_t depth_bytes = 512 * 424 * 4;
 constexpr size_t payload_bytes = color_bytes + 2 * depth_bytes;
@@ -92,17 +97,76 @@ bool readFields(std::istream &in, Params &p, const std::array<float Params::*, N
   for (auto field : fields) if (!get(in, &(p.*field), 4)) return false;
   return true;
 }
-inline bool writeHeader(std::ostream &out, const Device::IrCameraParams &ir, const Device::ColorCameraParams &color)
+inline bool writeHeader(std::ostream &out, const Device::IrCameraParams &ir, const Device::ColorCameraParams &color,
+                        Version version = Version::v1)
 {
-  return littleEndian() && validCalibration(ir, color) && put(out, magic, 8) &&
+  return littleEndian() && validCalibration(ir, color) && put(out, version == Version::v2 ? compressed_magic : magic, 8) &&
       writeFields(out, ir, ir_fields) && writeFields(out, color, color_fields);
 }
-inline bool readHeader(std::istream &in, Device::IrCameraParams &ir, Device::ColorCameraParams &color)
+inline bool readHeader(std::istream &in, Device::IrCameraParams &ir, Device::ColorCameraParams &color, Version &version)
 {
   char tag[8]{};
-  return littleEndian() && get(in, tag, sizeof(tag)) && std::memcmp(tag, magic, sizeof(tag)) == 0 &&
-      readFields(in, ir, ir_fields) && readFields(in, color, color_fields) && validCalibration(ir, color);
+  if (!littleEndian() || !get(in, tag, sizeof(tag))) return false;
+  if (std::memcmp(tag, magic, sizeof(tag)) == 0) version = Version::v1;
+  else if (std::memcmp(tag, compressed_magic, sizeof(tag)) == 0) version = Version::v2;
+  else return false;
+  return readFields(in, ir, ir_fields) && readFields(in, color, color_fields) && validCalibration(ir, color);
 }
+// Legacy helper refuses a v2 header rather than accidentally parsing raw data.
+inline bool readHeader(std::istream &in, Device::IrCameraParams &ir, Device::ColorCameraParams &color)
+{
+  Version version{};
+  return readHeader(in, ir, color, version) && version == Version::v1;
+}
+
+class Codec
+{
+public:
+  bool writeBlock(std::ostream &out, const unsigned char *data, size_t bytes, uint64_t &written)
+  {
+    if (!validSize(bytes)) return false;
+    if (!encoder_)
+    {
+      encoder_.reset(ZSTD_createCCtx());
+      if (!encoder_ || ZSTD_isError(ZSTD_CCtx_setParameter(encoder_.get(), ZSTD_c_compressionLevel, 1)) ||
+          ZSTD_isError(ZSTD_CCtx_setParameter(encoder_.get(), ZSTD_c_checksumFlag, 1)))
+      {
+        encoder_.reset();
+        return false;
+      }
+    }
+    const size_t capacity = ZSTD_compressBound(bytes);
+    if (!capacity || capacity > (std::numeric_limits<uint32_t>::max)()) return false;
+    buffer_.resize(capacity);
+    const size_t size = ZSTD_compress2(encoder_.get(), buffer_.data(), buffer_.size(), data, bytes);
+    if (ZSTD_isError(size) || !size || size > capacity) return false;
+    const uint32_t stored = static_cast<uint32_t>(size);
+    if (!put(out, &stored, sizeof(stored)) || !put(out, buffer_.data(), size)) return false;
+    written += sizeof(stored) + size;
+    return true;
+  }
+
+  bool readBlock(std::istream &in, unsigned char *data, size_t bytes)
+  {
+    uint32_t stored = 0;
+    // Never allocate from an unchecked length or trust a file's decoded size.
+    if (!validSize(bytes) || !get(in, &stored, sizeof(stored)) || !stored ||
+        stored > ZSTD_compressBound(bytes)) return false;
+    buffer_.resize(stored);
+    if (!get(in, buffer_.data(), stored) ||
+        ZSTD_getFrameContentSize(buffer_.data(), stored) != bytes ||
+        ZSTD_findFrameCompressedSize(buffer_.data(), stored) != stored) return false;
+    if (!decoder_) decoder_.reset(ZSTD_createDCtx());
+    if (!decoder_) return false;
+    const size_t decoded = ZSTD_decompressDCtx(decoder_.get(), data, bytes, buffer_.data(), stored);
+    return !ZSTD_isError(decoded) && decoded == bytes;
+  }
+private:
+  static bool validSize(size_t bytes) { return bytes == color_bytes || bytes == depth_bytes; }
+  std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> encoder_{nullptr, &ZSTD_freeCCtx};
+  std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> decoder_{nullptr, &ZSTD_freeDCtx};
+  std::vector<unsigned char> buffer_;
+};
 inline bool matches(const Frame &f, bool color)
 {
   return f.data && f.status == 0 && f.bytes_per_pixel == 4 &&
@@ -124,6 +188,26 @@ inline bool writeSet(std::ostream &out, uint64_t delta_us, const Frame &color, c
   }
   return true;
 }
+// V2 adds a bounded uint32 compressed length before each independent stream.
+// Zstandard itself stores incompressible blocks raw, avoiding major expansion.
+inline bool writeCompressedSet(std::ostream &out, Codec &codec, uint64_t delta_us,
+                               const Frame &color, const Frame &depth, const Frame &ir,
+                               uint64_t &stored_bytes)
+{
+  if (!littleEndian() || !matches(color, true) || !matches(depth, false) || !matches(ir, false)) return false;
+  const uint8_t marker = 1;
+  if (!put(out, &marker, 1) || !put(out, &delta_us, 8)) return false;
+  uint64_t written = 9;
+  for (const Frame *f : {&color, &depth, &ir})
+  {
+    const uint32_t format = static_cast<uint32_t>(f->format);
+    if (!put(out, &format, 4) || !put(out, &f->timestamp, 4) || !put(out, &f->sequence, 4) ||
+        !codec.writeBlock(out, f->data, f == &color ? color_bytes : depth_bytes, written)) return false;
+    written += 12;
+  }
+  stored_bytes += written;
+  return true;
+}
 inline bool finish(std::ostream &out)
 {
   const uint8_t marker = 0;
@@ -140,7 +224,7 @@ struct FrameSet
   FrameSet &operator=(const FrameSet &) = delete;
 };
 enum class ReadResult { frame, end, invalid };
-inline ReadResult readSet(std::istream &in, FrameSet &set)
+inline ReadResult readSet(std::istream &in, FrameSet &set, Version version = Version::v1, Codec *codec = nullptr)
 {
   uint8_t marker = 0;
   if (!littleEndian() || !get(in, &marker, 1)) return ReadResult::invalid;
@@ -154,7 +238,12 @@ inline ReadResult readSet(std::istream &in, FrameSet &set)
         (f == &set.color ? format != Frame::BGRX && format != Frame::RGBX : format != Frame::Float))
       return ReadResult::invalid;
     f->format = static_cast<Frame::Format>(format);
-    if (!get(in, f->data, f == &set.color ? color_bytes : depth_bytes)) return ReadResult::invalid;
+    const size_t bytes = f == &set.color ? color_bytes : depth_bytes;
+    if (version == Version::v2)
+    {
+      if (!codec || !codec->readBlock(in, f->data, bytes)) return ReadResult::invalid;
+    }
+    else if (!get(in, f->data, bytes)) return ReadResult::invalid;
   }
   return ReadResult::frame;
 }

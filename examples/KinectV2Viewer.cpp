@@ -72,6 +72,7 @@ struct Preview
   uint64_t frame_sets = 0;
   uint64_t invalid_frames = 0;
   uint64_t recorded_sets = 0;
+  uint64_t recorded_bytes = 0;
   std::array<SequenceHealth, 3> health{};
   uint64_t wait_polls = 0;
   float exposure = 0, gain = 0, gamma = 0;
@@ -303,7 +304,7 @@ private:
     if (recording_requested)
     {
       recording_file.open(path, std::ios::binary | std::ios::trunc);
-      if (!recording_file || !recording::writeHeader(recording_file, ir_params, color_params))
+      if (!recording_file || !recording::writeHeader(recording_file, ir_params, color_params, recording::Version::v2))
       {
         device->close();
         setStatus("Could not create recording or invalid sensor calibration.");
@@ -311,6 +312,8 @@ private:
       }
     }
     uint64_t recorded = 0;
+    uint64_t stored_bytes = 0;
+    recording::Codec codec;
     bool write_failed = false;
     auto last_recorded = Clock::now();
     const std::string streaming = "Kinect " + serial + " | Firmware " + device->getFirmwareVersion() + " | Depth: " + backend + (recording_requested ? " | RECORDING" : "") +
@@ -354,8 +357,8 @@ private:
       if (recording_requested && complete)
       {
         const auto delta = recorded ? std::chrono::duration_cast<std::chrono::microseconds>(received-last_recorded).count() : 0;
-        if (!recording::writeSet(recording_file, static_cast<uint64_t>(delta),
-                                 *frames.at(Frame::Color), *frames.at(Frame::Depth), *frames.at(Frame::Ir)))
+        if (!recording::writeCompressedSet(recording_file, codec, static_cast<uint64_t>(delta),
+                                 *frames.at(Frame::Color), *frames.at(Frame::Depth), *frames.at(Frame::Ir), stored_bytes))
         {
           write_failed = true;
           break;
@@ -375,6 +378,7 @@ private:
       preview->fps = fps;
       preview->frame_sets = ++frame_sets;
       preview->recorded_sets = recorded;
+      preview->recorded_bytes = stored_bytes;
       preview->health = health;
       preview->wait_polls = wait_polls;
       {
@@ -403,19 +407,21 @@ private:
     std::ifstream input(path, std::ios::binary);
     Freenect2Device::IrCameraParams ir{};
     Freenect2Device::ColorCameraParams color{};
-    if (!recording::readHeader(input, ir, color))
+    recording::Version version{};
+    if (!recording::readHeader(input, ir, color, version))
     {
       setStatus("Invalid or unsupported K2REC recording.");
       return;
     }
     PreviewBuilder builder(ir, color);
     recording::FrameSet set;
+    recording::Codec codec;
     const FrameMap frames{{Frame::Color, &set.color}, {Frame::Depth, &set.depth}, {Frame::Ir, &set.ir}};
     uint64_t count = 0;
     auto previous = Clock::now();
     while (!stop_)
     {
-      const auto result = recording::readSet(input, set);
+      const auto result = recording::readSet(input, set, version, &codec);
       if (result != recording::ReadResult::frame)
       {
         setStatus((result == recording::ReadResult::end ? "Playback complete: " :
@@ -732,7 +738,7 @@ void openRecording(HWND hwnd, Window &state, bool save)
       (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
   if (save)
   {
-    if (MessageBoxA(hwnd, "Uncompressed capture can use about 18 GB per minute at 30 FPS. Select a fast drive with sufficient free space.",
+    if (MessageBoxA(hwnd, "Lossless compressed capture size depends on the scene. Allow up to about 18 GB/min at 30 FPS and use a fast drive.",
                     "Record Kinect", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK ||
         !GetSaveFileNameW(&dialog)) return;
   }
@@ -811,7 +817,7 @@ void update(HWND hwnd, Window &state)
     status += " | " + std::to_string(snapshot.preview->fps) + " complete FPS\r\n" +
         std::to_string(snapshot.preview->frame_sets) + " frame sets | " +
         std::to_string(snapshot.preview->invalid_frames) + " rejected/missing frames" +
-        (status.find("RECORDING") != std::string::npos ? " | " + std::to_string(snapshot.preview->recorded_sets) + " saved" : "");
+        (status.find("RECORDING") != std::string::npos ? " | " + std::to_string(snapshot.preview->recorded_sets) + " saved | " + std::to_string(snapshot.preview->recorded_bytes / (1024 * 1024)) + " MiB" : "");
   if (running && snapshot.preview && status.rfind("Kinect ", 0) == 0)
   {
     const auto &h = snapshot.preview->health;
@@ -1110,7 +1116,13 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR command, int show)
     frame.format = libfreenect2::Frame::Float;
     std::memset(frame.data, 0, frame.width * frame.height * frame.bytes_per_pixel);
     Image image;
-    return convertFrame(frame, libfreenect2::Frame::Depth, image) ? 0 : 1;
+    if (!convertFrame(frame, libfreenect2::Frame::Depth, image)) return 1;
+    recording::Codec codec;
+    std::ostringstream encoded(std::ios::binary);
+    uint64_t bytes = 0;
+    if (!codec.writeBlock(encoded, frame.data, recording::depth_bytes, bytes)) return 2;
+    std::istringstream input(encoded.str(), std::ios::binary);
+    return codec.readBlock(input, frame.data, recording::depth_bytes) ? 0 : 3;
   }
   SetProcessDPIAware();
   WNDCLASSA wc{};

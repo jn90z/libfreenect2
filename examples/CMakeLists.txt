@@ -85,9 +85,21 @@ TARGET_LINK_LIBRARIES(Protonect
 
 IF(WIN32)
   find_package(Threads REQUIRED)
+  find_package(zstd 1.4 CONFIG REQUIRED)
+  if(TARGET zstd::libzstd_shared)
+    set(recording_zstd zstd::libzstd_shared)
+  else()
+    set(recording_zstd zstd::libzstd_static)
+  endif()
   add_executable(KinectV2Viewer WIN32 KinectV2Viewer.cpp frame_view.h snapshot_bmp.h data_export.h point_cloud.h measurement.h recording.h stream_health.h capture_settings.h)
   target_compile_features(KinectV2Viewer PRIVATE cxx_std_17)
-  target_link_libraries(KinectV2Viewer PRIVATE ${freenect2_LIBRARIES} Threads::Threads user32 gdi32 comdlg32)
+  target_link_libraries(KinectV2Viewer PRIVATE ${freenect2_LIBRARIES} Threads::Threads user32 gdi32 comdlg32 ${recording_zstd})
+  if(TARGET zstd::libzstd_shared)
+    add_custom_command(TARGET KinectV2Viewer POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:zstd::libzstd_shared> $<TARGET_FILE_DIR:KinectV2Viewer>
+      VERBATIM)
+    INSTALL(FILES $<TARGET_FILE:zstd::libzstd_shared> DESTINATION bin)
+  endif()
   INSTALL(TARGETS Protonect KinectV2Viewer DESTINATION bin)
   LIST(REMOVE_DUPLICATES Protonect_DLLS)
   FOREACH(FILEI ${Protonect_DLLS})

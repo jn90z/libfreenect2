@@ -29,7 +29,7 @@ See the [portable application guide](PORTABLE.md) included in each ZIP.
 - Firmware information, frame-set rate and rejected/missing frame counts.
 - Interactive colored 3D view: click **3D view**, drag to orbit, scroll to zoom, and use **Reset view** to refit. Preview samples every second depth row and column in the 0.5–4.5 m display range; PLY export remains full-resolution.
 - Frozen-frame measurement: click **Measure**, select A and B on registered color, and inspect camera-axis depth, slant range and 3D separation in millimeters. Measurements use the factory depth calibration, within the 0.5–4.5 m display range; this is an engineering estimate, not certified metrology. Capture may continue in the background; both selections and exports use the same frozen frame.
-- Record and replay: select **Record...** while idle to store complete decoded color, IR and depth frame sets plus factory calibration in a versioned `.k2rec` file. **Stop** finalizes it. **Play file...** loads recordings without a sensor, including 3D and measurement support. The first format version is uncompressed (~18 GB/min at 30 FPS), with best-effort playback timing and no seeking. Use a fast SSD; not all sensor frames are guaranteed to be saved. See [PORTABLE.md](PORTABLE.md) for details.
+- Record and replay: select **Record...** while idle to store complete decoded color, IR and depth frame sets plus factory calibration in a versioned `.k2rec` file. **Stop** finalizes it. **Play file...** loads recordings without a sensor, including 3D and measurement support. New K2REC v2 recordings use fast, lossless, checksummed Zstandard compression; existing raw v1 files remain readable. Actual size depends on the scene, up to roughly 18 GB/min at 30 FPS for incompressible data. Playback is best-effort and has no seeking yet. Use a fast SSD; not all sensor frames are guaranteed to be saved. See [PORTABLE.md](PORTABLE.md) for details.
 - Live recovery and diagnostics: **Auto reconnect** retries the same serial/backend after a five-second complete-frame timeout, with a ten-attempt limit and cancellable retry delays. Status shows complete FPS, rejected frames, observed per-stream sequence gaps, duplicates, discontinuities and expired listener waits. These are delivered-frame diagnostics, not a USB packet-loss measurement. Recording is finalized on timeout rather than automatically overwritten.
 - Camera settings: while idle, choose automatic exposure compensation, semi-automatic or manual exposure/gain presets, depth processing range, bilateral noise filtering and edge-aware filtering. Settings apply before Start/Record and on reconnect. The status distinguishes requested settings from reported color frame metadata; the legacy exposure API provides no success return. See [PORTABLE.md](PORTABLE.md).
 - Snapshot export:
@@ -55,13 +55,13 @@ PFM preserves invalid sample values and is little-endian, bottom row first. PLY 
 | OpenCL / CUDA | Optional code paths; not included in standard CI ZIP |
 | Metal, body tracking, firmware updates | Not implemented in this branch |
 | Interactive 3D viewer | Implemented (software rendering); hardware validation pending |
-| Recording/replay | Implemented (uncompressed); hardware validation pending |
+| Recording/replay | Implemented (lossless compression); hardware validation pending |
 | Live reconnect and stream diagnostics | Implemented; hardware validation pending |
 | Exposure/depth processing presets | Implemented; hardware validation pending |
 
 ## Package contents and size
 
-The portable bundle includes both executables, `freenect2.dll`, libusb, TurboJPEG, GLFW, transitive vcpkg DLLs and app-local Microsoft Visual C++ runtime DLLs. It also includes documentation and licensing notices. Do not distribute just the viewer executable without its associated libraries.
+The portable bundle includes both executables, `freenect2.dll`, libusb, TurboJPEG, GLFW, Zstandard, transitive vcpkg DLLs and app-local Microsoft Visual C++ runtime DLLs. It also includes documentation and licensing notices. Do not distribute just the viewer executable without its associated libraries.
 
 A verified example is [build 50227772876 (baf9915)](https://github.com/jn90z/libfreenect2/actions/runs/50227772876):
 
@@ -114,7 +114,7 @@ PowerShell, from the repository root:
 $env:VCPKG_ROOT = 'C:\vcpkg'
 $vcpkg = Join-Path $env:VCPKG_ROOT 'vcpkg.exe'
 
-& $vcpkg install libusb:x64-windows 'libjpeg-turbo[turbojpeg]:x64-windows' glfw3:x64-windows
+& $vcpkg install libusb:x64-windows 'libjpeg-turbo[turbojpeg]:x64-windows' glfw3:x64-windows zstd:x64-windows
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
 
 $prefix = Join-Path $env:VCPKG_ROOT 'installed/x64-windows'
@@ -137,7 +137,7 @@ The shared driver and command-line/reference viewer are built on Linux. The nati
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential cmake libusb-1.0-0-dev libturbojpeg0-dev libglfw3-dev libgl1-mesa-dev ninja-build
+sudo apt-get install -y build-essential cmake libusb-1.0-0-dev libturbojpeg0-dev libglfw3-dev libgl1-mesa-dev libzstd-dev ninja-build
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF -DENABLE_OPENCL=OFF -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
 cmake --build build --parallel
