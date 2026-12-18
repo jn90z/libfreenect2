@@ -72,33 +72,29 @@ public:
     while (used[0] && used[1])
       WAIT_CONDITION(available_cond, used_lock, guard);
 
-    if (!used[0]) {
-      if (buffers[0] == NULL)
-        buffers[0] = allocator->allocate(size);
-      buffers[0]->length = 0;
-      buffers[0]->allocator = this;
-      used[0] = true;
-      return buffers[0];
-    } else if (!used[1]) {
-      if (buffers[1] == NULL)
-        buffers[1] = allocator->allocate(size);
-      buffers[1]->length = 0;
-      buffers[1]->allocator = this;
-      used[1] = true;
-      return buffers[1];
-    } else {
-      // should never happen
-      return NULL;
+    const size_t slot = used[0] ? 1 : 0;
+    // Failed backing allocations must not be permanently cached. A free
+    // smaller slot can also be grown without touching an in-flight buffer.
+    if (buffers[slot] && (!buffers[slot]->data || buffers[slot]->capacity < size))
+    {
+      allocator->free(buffers[slot]);
+      buffers[slot] = nullptr;
     }
+    if (!buffers[slot])
+      buffers[slot] = allocator->allocate(size);
+    buffers[slot]->length = 0;
+    buffers[slot]->allocator = this;
+    used[slot] = true;
+    return buffers[slot];
   }
 
   void free(Buffer *b)
   {
     lock_guard guard(used_lock);
-    if (b == buffers[0]) {
+    if (b && used[0] && b == buffers[0]) {
       used[0] = false;
       available_cond.notify_one();
-    } else if (b == buffers[1]) {
+    } else if (b && used[1] && b == buffers[1]) {
       used[1] = false;
       available_cond.notify_one();
     }

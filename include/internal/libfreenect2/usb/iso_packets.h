@@ -39,17 +39,27 @@ namespace usb
 // returns fewer bytes than requested. Never pass a failed slot to the parser.
 inline void dispatchIsoPackets(const libusb_transfer &transfer, DataCallback *callback)
 {
-  if (!callback || !transfer.buffer || transfer.length < 0)
+  if (!callback) return;
+  if (transfer.status != LIBUSB_TRANSFER_COMPLETED || !transfer.buffer ||
+      transfer.length < 0 || transfer.num_iso_packets < 0)
+  {
+    callback->onDataLost();
     return;
+  }
   size_t offset = 0;
   const size_t capacity = static_cast<size_t>(transfer.length);
   for (int i = 0; i < transfer.num_iso_packets; ++i)
   {
     const auto &packet = transfer.iso_packet_desc[i];
     if (packet.length > capacity - offset)
+    {
+      callback->onDataLost();
       return;
+    }
     if (packet.status == LIBUSB_TRANSFER_COMPLETED && packet.actual_length <= packet.length)
       callback->onDataReceived(transfer.buffer + offset, packet.actual_length);
+    else
+      callback->onDataLost();
     offset += packet.length;
   }
 }

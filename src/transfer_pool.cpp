@@ -273,7 +273,11 @@ void BulkTransferPool::fillTransfer(libusb_transfer* transfer)
 void BulkTransferPool::processTransfer(libusb_transfer* transfer)
 {
   if (transfer->status != LIBUSB_TRANSFER_COMPLETED || transfer->actual_length < 0 ||
-      transfer->actual_length > transfer->length || !transfer->buffer) return;
+      transfer->actual_length > transfer->length || !transfer->buffer)
+  {
+    if (callback_) callback_->onDataLost();
+    return;
+  }
 
   if(callback_)
     callback_->onDataReceived(transfer->buffer, transfer->actual_length);

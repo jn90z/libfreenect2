@@ -76,7 +76,7 @@ public:
    *
    * This allocate() never returns NULL as required by Allocator.
    *
-   * All calls to allocate() MUST have the same size.
+   * Free slots may be grown for larger requests; live slots are unchanged.
    *
    * allocate() MUST be called from the same thread.
    */

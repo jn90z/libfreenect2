@@ -49,8 +49,14 @@ public:
   void setPacketProcessor(BaseRgbPacketProcessor *processor);
 
   virtual void onDataReceived(unsigned char* buffer, size_t length);
-  void waitUntilIdle() override { if (processor_) processor_->waitUntilIdle(); }
+  void onDataLost() override;
+  void waitUntilIdle() override
+  {
+    if (processor_) processor_->waitUntilIdle();
+    onDataLost(); // discard partial data before restarting the stream
+  }
 private:
+  bool ensureBuffer();
   size_t buffer_size_;
   RgbPacket packet_;
   BaseRgbPacketProcessor *processor_; ///< Parser implementation.

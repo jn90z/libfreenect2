@@ -16,6 +16,15 @@ public:
   unsigned count = 0;
   bool valid = true;
   uint32_t sequence = 0;
+  bool fail_allocation = false;
+
+  void allocateBuffer(DepthPacket &packet, size_t size) override
+  {
+    if (fail_allocation)
+      packet.memory = nullptr;
+    else
+      BaseDepthPacketProcessor::allocateBuffer(packet, size);
+  }
 
   void process(const DepthPacket &packet) override
   {
@@ -100,8 +109,38 @@ static std::vector<unsigned char> makeRgb()
   return bytes;
 }
 
+class FlakyAllocator : public Allocator
+{
+public:
+  unsigned count = 0;
+  Buffer *allocate(size_t size) override
+  {
+    ++count;
+    return new Buffer{size, 0, count == 1 ? nullptr : new unsigned char[size], this};
+  }
+  void free(Buffer *b) override
+  {
+    if (b) { delete[] b->data; delete b; }
+  }
+};
+
 int main()
 {
+  // A failed backing allocation must be retried, and a free slot can grow
+  // while another slot remains checked out.
+  PoolAllocator pool(new FlakyAllocator);
+  auto *failed = pool.allocate(16);
+  if (failed->data) return 14;
+  pool.free(failed);
+  auto *recovered = pool.allocate(16);
+  if (!recovered->data || recovered->capacity < 16) return 15;
+  auto *other = pool.allocate(8);
+  other->data[0] = 0x42;
+  pool.free(recovered);
+  auto *grown = pool.allocate(64);
+  if (!grown->data || grown->capacity < 64 || other->data[0] != 0x42) return 16;
+  pool.free(grown);
+  pool.free(other);
   DepthRecorder depth;
   RgbRecorder rgb;
   {
@@ -121,6 +160,33 @@ int main()
     if (depth.count != 0) return 1;
     sendDepth(parser, 3, 0, image_size);
     if (!depth.valid || depth.count != 1 || depth.sequence != 2) return 2;
+    // A transport gap cannot join pre-loss and post-loss subpackets.
+    for (uint32_t i = 1; i < 5; ++i) sendDepth(parser, 3, i, image_size);
+    parser.onDataLost();
+    for (uint32_t i = 5; i < 10; ++i) sendDepth(parser, 3, i, image_size);
+    for (uint32_t i = 0; i < 10; ++i) sendDepth(parser, 4, i, image_size);
+    if (depth.count != 1) return 7;
+    sendDepth(parser, 5, 0, image_size);
+    if (depth.count != 2 || depth.sequence != 4 || !depth.valid) return 8;
+    // Stopping and restarting may repeat a sequence number.
+    parser.waitUntilIdle();
+    for (uint32_t i = 1; i < 10; ++i) sendDepth(parser, 5, i, image_size);
+    sendDepth(parser, 6, 0, image_size);
+    if (depth.count != 2) return 9;
+    // Recover from a failed initial allocation as well as a failed replacement.
+    parser.setPacketProcessor(nullptr);
+    depth.fail_allocation = true;
+    parser.setPacketProcessor(&depth);
+    sendDepth(parser, 7, 0, image_size);
+    depth.fail_allocation = false;
+    for (uint32_t i = 0; i < 10; ++i) sendDepth(parser, 8, i, image_size);
+    depth.fail_allocation = true;
+    sendDepth(parser, 9, 0, image_size);
+    if (depth.count != 3 || depth.sequence != 8) return 17;
+    depth.fail_allocation = false;
+    for (uint32_t i = 0; i < 10; ++i) sendDepth(parser, 10, i, image_size);
+    sendDepth(parser, 11, 0, image_size);
+    if (depth.count != 4 || depth.sequence != 10 || !depth.valid) return 18;
     // The parser must return its currently owned buffer when detached.
     parser.setPacketProcessor(nullptr);
   }
@@ -154,6 +220,27 @@ int main()
     // A failed replacement allocation must not cause a null dereference.
     parser.onDataReceived(valid.data(), valid.size());
     if (rgb.count != 2) return 6;
+    rgb.fail_next_allocation = false;
+    parser.onDataReceived(valid.data(), valid.size());
+    if (rgb.count != 3 || !rgb.valid) return 10;
+    // Reject invalid start markers even if all footer fields are valid.
+    malformed = valid;
+    malformed[4] = 0;
+    parser.onDataReceived(malformed.data(), malformed.size());
+    malformed = valid;
+    malformed[8] = 0;
+    parser.onDataReceived(malformed.data(), malformed.size());
+    if (rgb.count != 3) return 11;
+    // A transport gap invalidates a partial packet.
+    parser.onDataReceived(valid.data(), 9);
+    parser.onDataLost();
+    parser.onDataReceived(valid.data() + 9, valid.size() - 9);
+    if (rgb.count != 3) return 12;
+    // Resync to a valid packet after an orphaned tail.
+    unsigned char junk[] = {1,2,3,4,5};
+    parser.onDataReceived(junk, sizeof(junk));
+    parser.onDataReceived(valid.data(), valid.size());
+    if (rgb.count != 4 || !rgb.valid) return 13;
   }
   // More than two unconfigured parser instances can coexist without
   // exhausting a shared no-op buffer pool.

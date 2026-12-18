@@ -78,9 +78,30 @@ void DepthPacketStreamParser::setPacketProcessor(BaseDepthPacketProcessor *proce
     processor_->allocateBuffer(packet_, buffer_size_);
 }
 
+void DepthPacketStreamParser::onDataLost()
+{
+  // Preserve the last dispatched-sequence accounting on a transport gap.
+  // Discard the entire incomplete frame so stale planes cannot be combined.
+  work_buffer_.length = 0;
+  current_subsequence_ = 0;
+}
+
+bool DepthPacketStreamParser::ensureBuffer()
+{
+  if (!processor_) return false;
+  if (packet_.memory && packet_.memory->data && packet_.memory->capacity >= buffer_size_)
+    return true;
+  // A transient allocation failure must not permanently stall the stream.
+  if (packet_.memory)
+    processor_->releaseBuffer(packet_);
+  onDataLost();
+  processor_->allocateBuffer(packet_, buffer_size_);
+  return packet_.memory && packet_.memory->data && packet_.memory->capacity >= buffer_size_;
+}
+
 void DepthPacketStreamParser::onDataReceived(unsigned char* buffer, size_t in_length)
 {
-  if (!processor_ || !packet_.memory || !packet_.memory->data)
+  if (!ensureBuffer())
     return;
   Buffer &wb = work_buffer_;
   if (in_length == 0)
@@ -165,7 +186,7 @@ void DepthPacketStreamParser::onDataReceived(unsigned char* buffer, size_t in_le
   }
 
   // Allocation can fail after dispatching a frame; do not dereference it.
-  if (!packet_.memory || !packet_.memory->data)
+  if (!packet_.memory || !packet_.memory->data || packet_.memory->capacity < buffer_size_)
   {
     wb.length = 0;
     return;

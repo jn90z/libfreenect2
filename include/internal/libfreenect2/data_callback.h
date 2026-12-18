@@ -47,6 +47,10 @@ public:
 
   // Called after USB submissions have stopped to drain downstream work.
   virtual void waitUntilIdle() {}
+
+  // A missing or malformed transport chunk breaks the current packet.
+  // Called on the USB event thread, in arrival order.
+  virtual void onDataLost() {}
 };
 
 } // namespace libfreenect2

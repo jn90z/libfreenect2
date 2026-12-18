@@ -42,3 +42,5 @@ See [the repository README](https://github.com/jn90z/libfreenect2/blob/moderniza
 This is a development preview: CI verifies compilation, hardware-independent tests and executable loading, but physical Kinect v2 and clean-system testing remain pending.
 
 Source, driver documentation and issue reporting: https://github.com/jn90z/libfreenect2/tree/modernization/portable-kinect-v2
+
+Driver stream recovery also discards incomplete packet assembly after USB transfer errors or when a stream stops. The packet allocator retries transient failures rather than leaving the camera stream permanently stalled. Actual disconnect/reconnect behavior still requires testing on physical Kinect v2 hardware.

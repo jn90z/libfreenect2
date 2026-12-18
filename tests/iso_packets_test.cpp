@@ -8,6 +8,8 @@ class Recorder : public libfreenect2::DataCallback
 {
 public:
   unsigned char *base;
+  unsigned lost = 0;
+  void onDataLost() override { ++lost; }
   std::vector<std::pair<size_t, size_t>> calls;
   explicit Recorder(unsigned char *buffer) : base(buffer) {}
   void onDataReceived(unsigned char *data, size_t length) override
@@ -26,6 +28,7 @@ int main()
   transfer->buffer = buffer;
   transfer->length = sizeof(buffer);
   transfer->num_iso_packets = 5;
+  transfer->status = LIBUSB_TRANSFER_COMPLETED;
   libusb_set_iso_packet_lengths(transfer.get(), 4);
   auto *packets = transfer->iso_packet_desc;
   packets[0].status = LIBUSB_TRANSFER_COMPLETED;
@@ -39,14 +42,21 @@ int main()
   packets[4].status = LIBUSB_TRANSFER_COMPLETED;
   packets[4].actual_length = 0; // Valid zero-length synchronization packet.
   libfreenect2::usb::dispatchIsoPackets(*transfer, &recorder);
-  if (recorder.calls != std::vector<std::pair<size_t, size_t>>{{0,2},{8,4},{16,0}})
+  if (recorder.calls != std::vector<std::pair<size_t, size_t>>{{0,2},{8,4},{16,0}} || recorder.lost != 2)
     return 2;
 
   recorder.calls.clear();
+  recorder.lost = 0;
   transfer->length = 9; // A truncated transfer must not read beyond capacity.
   libfreenect2::usb::dispatchIsoPackets(*transfer, &recorder);
-  if (recorder.calls != std::vector<std::pair<size_t, size_t>>{{0,2}})
+  if (recorder.calls != std::vector<std::pair<size_t, size_t>>{{0,2}} || recorder.lost != 2)
     return 3;
+  recorder.calls.clear();
+  recorder.lost = 0;
+  transfer->length = sizeof(buffer);
+  transfer->status = LIBUSB_TRANSFER_TIMED_OUT;
+  libfreenect2::usb::dispatchIsoPackets(*transfer, &recorder);
+  if (recorder.lost != 1 || !recorder.calls.empty()) return 4;
   std::cout << "Isochronous packet bounds and offsets passed\n";
   return 0;
 }

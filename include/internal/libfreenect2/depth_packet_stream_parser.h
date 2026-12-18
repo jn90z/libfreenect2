@@ -66,8 +66,16 @@ public:
   void setPacketProcessor(libfreenect2::BaseDepthPacketProcessor *processor);
 
   virtual void onDataReceived(unsigned char* buffer, size_t length);
-  void waitUntilIdle() override { if (processor_) processor_->waitUntilIdle(); }
+  void onDataLost() override;
+  void waitUntilIdle() override
+  {
+    if (processor_) processor_->waitUntilIdle();
+    onDataLost(); // discard partial data before restarting the stream
+    current_sequence_ = 0;
+    processed_packets_ = UINT32_MAX;
+  }
 private:
+  bool ensureBuffer();
   libfreenect2::BaseDepthPacketProcessor *processor_;
 
   size_t buffer_size_;

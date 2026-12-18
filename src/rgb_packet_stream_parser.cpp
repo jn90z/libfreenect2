@@ -87,9 +87,28 @@ void RgbPacketStreamParser::setPacketProcessor(BaseRgbPacketProcessor *processor
     processor_->allocateBuffer(packet_, buffer_size_);
 }
 
+void RgbPacketStreamParser::onDataLost()
+{
+  if (packet_.memory)
+    packet_.memory->length = 0;
+}
+
+bool RgbPacketStreamParser::ensureBuffer()
+{
+  if (!processor_) return false;
+  if (packet_.memory && packet_.memory->data && packet_.memory->capacity >= buffer_size_)
+    return true;
+  // A transient allocation failure must not permanently stall the stream.
+  if (packet_.memory)
+    processor_->releaseBuffer(packet_);
+  onDataLost();
+  processor_->allocateBuffer(packet_, buffer_size_);
+  return packet_.memory && packet_.memory->data && packet_.memory->capacity >= buffer_size_;
+}
+
 void RgbPacketStreamParser::onDataReceived(unsigned char* buffer, size_t length)
 {
-  if (!processor_ || !packet_.memory || !packet_.memory->data || length == 0)
+  if (length == 0 || !ensureBuffer())
     return;
 
   Buffer &fb = *packet_.memory;
@@ -112,16 +131,24 @@ void RgbPacketStreamParser::onDataReceived(unsigned char* buffer, size_t length)
   if (footer.magic_header != 0x39393939 || footer.magic_footer != 0x42424242)
     return;
 
+  // A full valid packet may follow the tail of a dropped packet. Locate
+  // its header using the bounded footer size rather than assuming offset 0.
+  if (footer.packet_size <= overhead || footer.packet_size > fb.length)
+  {
+    fb.length = 0;
+    return;
+  }
+  const size_t start = fb.length - footer.packet_size;
   RawRgbPacket header{};
-  std::memcpy(&header, fb.data, sizeof(header));
-  if (fb.length != footer.packet_size || header.sequence != footer.sequence)
+  std::memcpy(&header, fb.data + start, sizeof(header));
+  if (header.magic_header != 0x42424242 || header.sequence != footer.sequence)
   {
     LOG_INFO << "packetsize or sequence doesn't match!";
     fb.length = 0;
     return;
   }
 
-  const size_t payload = fb.length - overhead;
+  const size_t payload = footer.packet_size - overhead;
   if (footer.filler_length > payload)
   {
     LOG_INFO << "not enough space for packet filler!";
@@ -129,8 +156,13 @@ void RgbPacketStreamParser::onDataReceived(unsigned char* buffer, size_t length)
     return;
   }
 
-  unsigned char *jpeg = fb.data + sizeof(header);
+  unsigned char *jpeg = fb.data + start + sizeof(header);
   const size_t length_no_filler = payload - footer.filler_length;
+  if (length_no_filler < 2 || jpeg[0] != 0xff || jpeg[1] != 0xd8)
+  {
+    fb.length = 0;
+    return;
+  }
   size_t jpeg_length = 0;
   // Check for JPEG EOI within zero to three trailing alignment bytes.
   for (size_t i = 0; i < 4 && length_no_filler >= i + 2; ++i)
