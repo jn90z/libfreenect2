@@ -82,7 +82,7 @@ A verified example is [build 50227772876 (baf9915)](https://github.com/jn90z/lib
 | Inner portable ZIP | 1,560,131 |
 | Entire extracted package | 4,192,041 |
 
-A newer [verified build 50337599606 (3eb78ce)](https://github.com/jn90z/libfreenect2/actions/runs/50337599606) contains 39 inventoried files totaling 5,258,728 bytes (excluding the manifest); the outer Actions download is 1,945,162 bytes. Sizes vary by build configuration and dependency versions. Portable packages include `PACKAGE-MANIFEST.json` with per-file size and SHA-256, and `dependency-versions.txt` with vcpkg version information. The manifest lists the package files excluding itself. New packages also include `Verify-Portable.ps1`: run it in PowerShell from the freshly extracted folder before first launch to check file inventory, sizes and SHA-256 hashes. This detects missing or modified files but is not a digital signature.
+A newer [verified build 50337599606 (3eb78ce)](https://github.com/jn90z/libfreenect2/actions/runs/50337599606) contains 39 inventoried files totaling 5,258,728 bytes (excluding the manifest); the outer Actions download is 1,945,162 bytes. Sizes vary by build configuration and dependency versions. Portable packages include `PACKAGE-MANIFEST.json` with per-file size and SHA-256, and `dependency-versions.txt` with vcpkg version information. The manifest lists the package files excluding itself. New packages also include `Verify-Portable.ps1`: run it in PowerShell from the freshly extracted folder before first launch to check file inventory, sizes and SHA-256 hashes. This detects missing or modified files but is not a digital signature. The Windows build also generates `dependency-imports.txt`, an x64 PE import audit showing which normal and delay-load DLL imports are app-local and which use allowed Windows components. The build fails if a non-system import is absent. This is not a test of dynamically loaded drivers, GPU libraries or a clean Windows installation.
 
 ## Hardware and driver setup
 
@@ -172,7 +172,8 @@ The pipeline list indicates compiled support, not GPU readiness. Explicitly sele
 - Install dependencies with vcpkg (Windows) or apt (Linux).
 - Configure modern CMake, compile and run hardware-independent regression tests, including concurrent frame ownership and bounded-buffer stress testing.
 - Install the Windows build into a staging directory, collect runtime and dependency libraries and notices.
-- Extract the exact ZIP, verify inventory and SHA-256 hashes, exercise corruption/missing-file rejection, and run executable smoke tests from the extracted folder with vcpkg/build paths removed.
+- Audit x64 binary imports against bundled DLLs and allowed Windows components; include the report in the manifest.
+- Extract the exact ZIP, verify inventory and SHA-256 hashes, exercise corruption/missing-file and unresolved-import rejection, and run executable smoke tests from the extracted folder with vcpkg/build paths removed.
 - Publish a compressed portable artifact with a manifest and dependency inventory.
 
 The build runner already has Windows system components; successful smoke tests are not a substitute for testing on a clean PC with a physical sensor.

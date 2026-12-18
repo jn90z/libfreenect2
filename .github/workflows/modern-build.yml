@@ -68,6 +68,7 @@ jobs:
           & vcpkg list | Out-File portable/dependency-versions.txt -Encoding utf8
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $root = (Resolve-Path portable).Path
+          & ./scripts/Audit-PortableImports.ps1 -PackageRoot $root -ReportPath "$root/dependency-imports.txt"
           $files = @(Get-ChildItem -LiteralPath $root -File -Recurse | Sort-Object FullName | ForEach-Object {
             [ordered]@{
               path = [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\','/')
@@ -116,6 +117,26 @@ jobs:
           Remove-Item "$root/dependency-versions.txt"
           Assert-Rejected 'Missing file: dependency-versions.txt'
           Copy-Item portable/dependency-versions.txt "$root/dependency-versions.txt"
+          & $verify -PackageRoot $root
+          # Independently audit the extracted binaries, and ensure removing a
+          # required DLL is rejected even if the runner has another copy.
+          $audit = "$PWD/scripts/Audit-PortableImports.ps1"
+          $report = "$env:RUNNER_TEMP/dependency-imports-extracted.txt"
+          & $audit -PackageRoot $root -ReportPath $report
+          if ((Get-FileHash -LiteralPath $report).Hash -ne (Get-FileHash -LiteralPath "$root/dependency-imports.txt").Hash) {
+            throw 'Extracted dependency report differs from packaged report.'
+          }
+          Remove-Item -LiteralPath "$root/libusb-1.0.dll"
+          $rejected = $false
+          try { & $audit -PackageRoot $root -ReportPath $report }
+          catch {
+            if ($_.Exception.Message -notlike 'Unresolved non-system import: * -> libusb-1.0.dll') { throw }
+            $rejected = $true
+            Write-Host "Correctly rejected: $($_.Exception.Message)"
+          } finally {
+            Copy-Item portable/libusb-1.0.dll "$root/libusb-1.0.dll" -Force
+          }
+          if (!$rejected) { throw 'Import audit accepted missing libusb DLL.' }
           & $verify -PackageRoot $root
           # Launch exactly the files extracted from the published ZIP.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"

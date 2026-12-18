@@ -12,6 +12,9 @@ hardware or clean-PC test as passed without evidence from that configuration.
   remain stable, matched IR/depth stay paired, and frame lifetime counts balance.
 - [ ] Windows ZIP extracts, inventory/hashes match, required DLLs and notices are
   present, and verifier rejects modified, extra and missing files.
+- [ ] Every packaged executable/DLL is x64 PE32+ and its normal/delay-load
+  imports resolve to an app-local file or an allowed Windows component; the
+  extracted audit matches the packaged report and rejects a missing libusb.
 - [ ] Protonect pipeline enumeration/help and KinectV2Viewer self-test succeed
   directly from the extracted package with build/vcpkg paths removed.
 - [ ] Record the candidate commit, Actions run, artifact ID, package size and
