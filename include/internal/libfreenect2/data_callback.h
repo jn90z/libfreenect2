@@ -30,6 +30,7 @@
 #define DATA_CALLBACK_H_
 
 #include <stddef.h>
+#include <functional>
 #include <libfreenect2/config.h>
 
 namespace libfreenect2
@@ -47,6 +48,7 @@ public:
 
   // Called after USB submissions have stopped to drain downstream work.
   virtual void waitUntilIdle() {}
+  virtual void withIdleProcessor(const std::function<void()> &action) { action(); }
 
   // A missing or malformed transport chunk breaks the current packet.
   // Called on the USB event thread, in arrival order.

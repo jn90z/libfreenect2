@@ -32,6 +32,7 @@
 #include <libusb.h>
 #include <limits>
 #include <charconv>
+#include <string_view>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -326,6 +327,7 @@ private:
   std::vector<std::string> frame_filenames_;
   libfreenect2::thread* t_ = nullptr;
   std::atomic<bool> running_{false};
+  libfreenect2::mutex replay_processor_mutex_;
 
   Freenect2Device::IrCameraParams ir_camera_params_;
   Freenect2Device::ColorCameraParams rgb_camera_params_;
@@ -720,13 +722,19 @@ void Freenect2DeviceImpl::setColorCameraParams(const Freenect2Device::ColorCamer
 
 void Freenect2DeviceImpl::setIrCameraParams(const Freenect2Device::IrCameraParams &params)
 {
-  ir_camera_params_ = params;
-  DepthPacketProcessor *proc = pipeline_->getDepthPacketProcessor();
-  if (proc != 0)
+  if (!validIrCalibration(params))
+  {
+    LOG_WARNING << "Ignoring invalid infrared calibration";
+    return;
+  }
+  if (auto *proc = pipeline_->getDepthPacketProcessor())
   {
     IrCameraTables tables(params);
-    proc->loadXZTables(&tables.xtable[0], &tables.ztable[0]);
-    proc->loadLookupTable(&tables.lut[0]);
+    pipeline_->getIrPacketParser()->withIdleProcessor([&] {
+      proc->loadXZTables(&tables.xtable[0], &tables.ztable[0]);
+      proc->loadLookupTable(&tables.lut[0]);
+      ir_camera_params_ = params;
+    });
   }
 }
 
@@ -736,25 +744,34 @@ Freenect2Device::Config::Config() :
   EnableBilateralFilter(true),
   EnableEdgeAwareFilter(true) {}
 
+static bool validDepthConfiguration(const Freenect2Device::Config &config)
+{
+  return std::isfinite(config.MinDepth) && std::isfinite(config.MaxDepth) &&
+         config.MinDepth >= 0 && config.MaxDepth > config.MinDepth &&
+         config.MaxDepth <= (std::numeric_limits<float>::max)() / 1000.0f;
+}
+
 void Freenect2DeviceImpl::setConfiguration(const Freenect2Device::Config &config)
 {
-  DepthPacketProcessor *proc = pipeline_->getDepthPacketProcessor();
-  if (proc != 0)
-    proc->setConfiguration(config);
+  if (!validDepthConfiguration(config))
+  {
+    LOG_WARNING << "Ignoring invalid depth configuration";
+    return;
+  }
+  if (auto *proc = pipeline_->getDepthPacketProcessor())
+    pipeline_->getIrPacketParser()->withIdleProcessor([&] { proc->setConfiguration(config); });
 }
 
 void Freenect2DeviceImpl::setColorFrameListener(libfreenect2::FrameListener* rgb_frame_listener)
 {
-  // TODO: should only be possible, if not started
-  if(pipeline_->getRgbPacketProcessor() != 0)
-    pipeline_->getRgbPacketProcessor()->setFrameListener(rgb_frame_listener);
+  if (auto *proc = pipeline_->getRgbPacketProcessor())
+    pipeline_->getRgbPacketParser()->withIdleProcessor([&] { proc->setFrameListener(rgb_frame_listener); });
 }
 
 void Freenect2DeviceImpl::setIrAndDepthFrameListener(libfreenect2::FrameListener* ir_frame_listener)
 {
-  // TODO: should only be possible, if not started
-  if(pipeline_->getDepthPacketProcessor() != 0)
-    pipeline_->getDepthPacketProcessor()->setFrameListener(ir_frame_listener);
+  if (auto *proc = pipeline_->getDepthPacketProcessor())
+    pipeline_->getIrPacketParser()->withIdleProcessor([&] { proc->setFrameListener(ir_frame_listener); });
 }
 
 void Freenect2DeviceImpl::setColorAutoExposure(float exposure_compensation)
@@ -1037,19 +1054,12 @@ bool Freenect2DeviceImpl::stop()
     return false;
   }
 
-  if (rgb_transfer_pool_.enabled())
-  {
-    LOG_INFO << "canceling rgb transfers...";
-    rgb_transfer_pool_.disableSubmission();
-    rgb_transfer_pool_.cancel();
-  }
-
-  if (ir_transfer_pool_.enabled())
-  {
-    LOG_INFO << "canceling depth transfers...";
-    ir_transfer_pool_.disableSubmission();
-    ir_transfer_pool_.cancel();
-  }
+  // A callback fault may have disabled submission while other transfers
+  // remain in flight. Always cancel/drain both pools before parser reset.
+  rgb_transfer_pool_.disableSubmission();
+  ir_transfer_pool_.disableSubmission();
+  rgb_transfer_pool_.cancel();
+  ir_transfer_pool_.cancel();
 
   if (auto *parser = pipeline_->getRgbPacketParser())
     parser->waitUntilIdle();
@@ -1397,6 +1407,8 @@ void Freenect2ReplayDevice::setColorCameraParams(const Freenect2Device::ColorCam
 
 void Freenect2ReplayDevice::setIrCameraParams(const Freenect2Device::IrCameraParams &params)
 {
+  libfreenect2::lock_guard lock(replay_processor_mutex_);
+  if (!validIrCalibration(params)) return;
   ir_camera_params_ = params;
   DepthPacketProcessor *proc = pipeline_->getDepthPacketProcessor();
   if (proc != 0)
@@ -1409,6 +1421,8 @@ void Freenect2ReplayDevice::setIrCameraParams(const Freenect2Device::IrCameraPar
 
 void Freenect2ReplayDevice::setConfiguration(const Freenect2Device::Config &config)
 {
+  libfreenect2::lock_guard lock(replay_processor_mutex_);
+  if (!validDepthConfiguration(config)) return;
   DepthPacketProcessor *proc = pipeline_->getDepthPacketProcessor();
   if (proc != 0)
     proc->setConfiguration(config);
@@ -1416,6 +1430,7 @@ void Freenect2ReplayDevice::setConfiguration(const Freenect2Device::Config &conf
 
 void Freenect2ReplayDevice::setColorFrameListener(FrameListener* listener)
 {
+  libfreenect2::lock_guard lock(replay_processor_mutex_);
   RgbPacketProcessor* proc = pipeline_->getRgbPacketProcessor();
   if (proc != NULL)
   {
@@ -1425,6 +1440,7 @@ void Freenect2ReplayDevice::setColorFrameListener(FrameListener* listener)
 
 void Freenect2ReplayDevice::setIrAndDepthFrameListener(FrameListener* listener)
 {
+  libfreenect2::lock_guard lock(replay_processor_mutex_);
   DepthPacketProcessor* proc = pipeline_->getDepthPacketProcessor();
   if (proc != NULL)
   {
@@ -1510,6 +1526,7 @@ void Freenect2ReplayDevice::processDepthFrame(Frame* frame)
 
 void Freenect2ReplayDevice::loadP0Tables(unsigned char* buffer, size_t buffer_length)
 {
+  libfreenect2::lock_guard lock(replay_processor_mutex_);
   pipeline_->getDepthPacketProcessor()->loadP0TablesFromCommandResponse(buffer, buffer_length);
 }
 
@@ -1566,42 +1583,37 @@ bool hasSuffix(const std::string& str, const std::string& suffix)
 
 bool parseFrameFilename(const std::string& frame_filename, size_t timestamp_sequence[2])
 {
-  LOG_DEBUG << "parsing: " << frame_filename;
-  
-  if (!hasSuffix(frame_filename, ".depth") &&
-    !hasSuffix(frame_filename, ".jpg") &&
-    !hasSuffix(frame_filename, ".jpeg"))
+  // Operate on the basename, and split from the right so directories and
+  // prefixes may themselves contain underscores or periods.
+  const size_t slash = frame_filename.find_last_of("/\\");
+  const std::string_view name(frame_filename.data() + (slash == std::string::npos ? 0 : slash + 1),
+      frame_filename.size() - (slash == std::string::npos ? 0 : slash + 1));
+  const auto dot = name.rfind('.');
+  if (dot == std::string_view::npos) return false;
+  const auto extension = name.substr(dot);
+  if (extension != ".depth" && extension != ".jpg" && extension != ".jpeg") return false;
+  const auto stem = name.substr(0, dot);
+  const auto last = stem.rfind('_');
+  if (last == std::string_view::npos || last == 0) return false;
+  const auto before = stem.substr(0, last);
+  const auto previous = before.rfind('_');
+  if (previous == std::string_view::npos || previous == 0) return false;
+
+  auto parse = [](std::string_view value, uint32_t &out) {
+    if (value.empty()) return false;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), out);
+    return result.ec == std::errc{} && result.ptr == value.data() + value.size();
+  };
+  uint32_t timestamp = 0, sequence = 0;
+  if (!parse(stem.substr(last + 1), sequence)) return false;
+  if (!parse(before.substr(previous + 1), timestamp))
   {
-    LOG_ERROR << "wrong suffix in the filename; need .depth, .jpg, or .jpeg";
-    return false;
+    // Accept the legacy timestamp_label_sequence convention as well.
+    const auto first = before.find('_');
+    if (first != previous || !parse(before.substr(0, first), timestamp)) return false;
   }
-  
-  size_t ix1 = frame_filename.find("_");
-  size_t ix2 = frame_filename.find("_", ix1 + 1);
-  size_t ix3 = frame_filename.find(".", ix2 + 1);
-
-  std::string ts = frame_filename.substr(0, ix1);
-  std::string seq = frame_filename.substr(ix2 + 1, ix3);
-
-  LOG_DEBUG << "ts: " << ts << ", seq: " << seq;
-
-  if(ts.size() == 0 || seq.size() == 0)
-  {
-    LOG_ERROR << "could not extract timestamp or sequence";
-    return false;
-  }
-  
-  timestamp_sequence[0] = atoi(ts.c_str());
-  timestamp_sequence[1] = atoi(seq.c_str());
-
-  LOG_DEBUG << "ts: " << timestamp_sequence[0] << ", seq: " << timestamp_sequence[1];
-
-  if(timestamp_sequence[0] == 0)
-  {
-    LOG_WARNING << "invalid timestamp";
-    return false;
-  }
-  
+  timestamp_sequence[0] = timestamp;
+  timestamp_sequence[1] = sequence;
   return true;
 }
 
@@ -1649,6 +1661,7 @@ void Freenect2ReplayDevice::run()
         continue;
       }
 
+      libfreenect2::lock_guard lock(replay_processor_mutex_);
       if(pipeline_->getDepthPacketProcessor()->ready())
       {
         packet_.timestamp = timestamp_sequence[0];

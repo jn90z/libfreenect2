@@ -47,6 +47,8 @@ If OpenGL initialization fails, select CPU in the viewer. The application no lon
 
 Depth-filter settings now have consistent range enforcement across the standard CPU, OpenGL, OpenCL and CUDA paths. The KDE algorithms retain their distinct confidence filtering. GPU hardware validation remains pending.
 
+Live driver configuration and listener replacement are serialized against decoding. The viewer still applies capture settings before starting; changing settings may require stopping and restarting the viewer capture.
+
 Decoder exceptions now stop the affected decoding worker and return its packet buffer. Live capture can use the existing timeout/reconnect flow to recreate the pipeline. Raw library replay is also hardened; viewer recording playback is a separate path.
 
 Driver stream recovery also discards incomplete packet assembly after USB transfer errors or when a stream stops. The packet allocator retries transient failures rather than leaving the camera stream permanently stalled. Actual disconnect/reconnect behavior still requires testing on physical Kinect v2 hardware.

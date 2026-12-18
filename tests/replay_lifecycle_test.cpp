@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -30,16 +31,27 @@ int main()
 {
   struct Files {
     std::vector<std::string> paths;
-    ~Files() { for (const auto &p : paths) std::remove(p.c_str()); }
+    ~Files() { for (const auto &p : paths) std::remove(p.c_str()); std::filesystem::remove("k2_replay.test"); }
   } files;
+  std::filesystem::create_directory("k2_replay.test");
   for (unsigned i = 1; i <= 3; ++i)
   {
-    const auto path = "k2replay_" + std::to_string(i) + "_" + std::to_string(i) + ".depth";
+    const auto path = i == 3 ? "k2_replay.test/3_depth_3.depth" :
+        "k2_replay.test/k2_capture_prefix_" + std::to_string(i) + "_" + std::to_string(i) + ".depth";
     files.paths.push_back(path);
     std::ofstream out(path, std::ios::binary);
     std::vector<char> data(bytes, static_cast<char>(i));
     out.write(data.data(), data.size());
     if (!out) return 1;
+  }
+  // Existing files with malformed numeric fields must be skipped, not
+  // silently accepted by atoi or narrowed into wrapped sensor counters.
+  for (const auto *bad : {"k2_replay.test/capture_12x_4.depth", "k2_replay.test/capture_4_4294967296.depth"})
+  {
+    files.paths.emplace_back(bad);
+    std::ofstream out(bad, std::ios::binary);
+    const std::vector<char> data(bytes, 9);
+    out.write(data.data(), data.size());
   }
   Listener listener;
   Freenect2Replay context;
@@ -63,7 +75,7 @@ int main()
     const auto &frame = listener.received[i];
     const unsigned expected = (i / 2) % 3 + 1;
     if (frame->format != Frame::Raw || frame->bytes_per_pixel != bytes ||
-        frame->sequence != expected || frame->data[0] != expected ||
+        frame->sequence != expected || frame->timestamp != expected || frame->data[0] != expected ||
         frame->data[bytes-1] != expected) return 7;
   }
   std::cout << "Raw replay lifecycle and frame ownership passed\n";

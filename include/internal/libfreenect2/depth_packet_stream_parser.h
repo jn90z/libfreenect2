@@ -67,6 +67,11 @@ public:
 
   virtual void onDataReceived(unsigned char* buffer, size_t length);
   void onDataLost() override;
+  void withIdleProcessor(const std::function<void()> &action) override
+  {
+    if (processor_) processor_->withIdleProcessor(action);
+    else action();
+  }
   void waitUntilIdle() override
   {
     if (processor_) processor_->waitUntilIdle();

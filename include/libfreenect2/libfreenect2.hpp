@@ -153,13 +153,20 @@ public:
    */
   virtual void setIrCameraParams(const IrCameraParams &params) = 0;
 
-  /** Configure depth processing. */
+  /** Configure depth processing. Calls from the control thread are serialized
+   * with decoding; a change can drop incoming packets while it is applied.
+   * Non-finite, negative or unordered depth bounds are ignored.
+   * Do not call device control methods from a frame callback, and serialize
+   * control operations (including start/stop/close) on one caller thread.
+   */
   virtual void setConfiguration(const Config &config) = 0;
 
-  /** Provide your listener to receive color frames. */
+  /** Provide your listener to receive color frames. Replace/detach only from
+   * the control thread, not a frame callback. Previous callbacks finish before return. */
   virtual void setColorFrameListener(FrameListener* rgb_frame_listener) = 0;
 
-  /** Provide your listener to receive IR and depth frames. */
+  /** Provide your listener to receive IR and depth frames. Replace/detach only
+   * from the control thread, not a frame callback. Previous callbacks finish before return. */
   virtual void setIrAndDepthFrameListener(FrameListener* ir_frame_listener) = 0;
 
   /** Sets the RGB camera to fully automatic exposure setting.

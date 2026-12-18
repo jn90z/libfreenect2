@@ -30,6 +30,7 @@
 #define PACKET_PROCESSOR_H_
 
 #include "libfreenect2/allocator.h"
+#include <functional>
 
 namespace libfreenect2
 {
@@ -50,6 +51,8 @@ public:
    */
   virtual bool ready() { return true; }
   virtual void waitUntilIdle() {}
+  // Run control-thread changes between decoder calls.
+  virtual void withIdleProcessor(const std::function<void()> &action) { action(); }
 
   virtual bool good() { return true; }
 

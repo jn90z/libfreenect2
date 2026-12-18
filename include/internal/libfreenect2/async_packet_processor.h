@@ -33,6 +33,7 @@
 #include <libfreenect2/packet_processor.h>
 #include <libfreenect2/logging.h>
 #include <exception>
+#include <atomic>
 #include <stdexcept>
 
 namespace libfreenect2
@@ -76,9 +77,9 @@ public:
   {
     // The worker owns this mutex while processing. An available lock does
     // not necessarily mean there is no packet queued for the worker yet.
-    if (!packet_mutex_.try_lock())
+    if (control_pending_.load() || !packet_mutex_.try_lock())
       return false;
-    const bool idle = !current_packet_available_ && !shutdown_ && !failed_;
+    const bool idle = !current_packet_available_ && !shutdown_ && !failed_ && !control_pending_.load();
     packet_mutex_.unlock();
     return idle;
   }
@@ -87,6 +88,21 @@ public:
   {
     libfreenect2::unique_lock l(packet_mutex_);
     packet_condition_.wait(l, [this] { return !current_packet_available_; });
+  }
+
+  void withIdleProcessor(const std::function<void()> &action) override
+  {
+    // Prevent new parser submissions while waiting for the in-flight decode.
+    // The device's public control operations are serialized by its caller.
+    control_pending_.store(true);
+    struct Resume
+    {
+      std::atomic<bool> &pending;
+      ~Resume() { pending.store(false); }
+    } resume{control_pending_};
+    libfreenect2::unique_lock l(packet_mutex_);
+    packet_condition_.wait(l, [this] { return !current_packet_available_; });
+    action(); // holds the same mutex as decoding, even if the action throws
   }
 
   virtual bool good()
@@ -131,6 +147,7 @@ private:
   PacketT current_packet_{};        ///< Packet being processed.
 
   bool shutdown_;
+  std::atomic<bool> control_pending_{false};
   bool failed_; // protected by packet_mutex_; recreate the pipeline after a fault
   libfreenect2::mutex packet_mutex_; ///< Mutex indicating a new packet can be stored in #current_packet_.
   libfreenect2::condition_variable packet_condition_; ///< Mutex indicating processing is blocked on lack of packets.
