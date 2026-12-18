@@ -27,6 +27,8 @@ During live capture, the status area shows complete frame sets per second, rejec
 
 12. Camera presets, the selected backend, preferred sensor serial and auto-reconnect option are automatically saved to `KinectV2Viewer.settings` beside the executable when changed. There is no registry entry, per-user installer or stored recording/snapshot path. The file travels with the portable folder; the serial is only a local device preference. A missing preferred sensor stays selected as **not detected**; choose **First available** or another detected device to switch. If the saved backend isn't compiled into the current build, CPU is selected with a notice. Read-only folders still run; a save failure appears in the idle status. Invalid or unsupported settings are preserved until you explicitly select **Camera settings > Reset saved preferences...**. That command restores defaults and confirms before replacing the file. Delete the settings file while the viewer is closed to start fresh.
 
+The viewer reuses capture and rendering buffers to reduce recurring large allocations while keeping frozen snapshots unchanged. Invalid or missing frames clear their associated preview and export data. The improvement reduces allocation overhead, not a guarantee of sustained sensor frame rate.
+
 The viewer offers CPU and any compiled OpenCL/CUDA depth backends. A selected backend must initialize successfully; if not, select CPU. OpenGL remains a Protonect-only option for now. Run `Protonect.exe --list-pipelines` to list compiled backends (not runtime GPU availability); `dump` is library-only and is not a viewer selection. See `licenses/CREDITS.md` for provenance. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
 
 ## Portability

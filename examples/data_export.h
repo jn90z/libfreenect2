@@ -15,7 +15,7 @@ inline bool copyDepth(const libfreenect2::Frame &frame, std::vector<float> &out)
   using libfreenect2::Frame;
   if (!frame.data || frame.status || frame.format != Frame::Float ||
       frame.width != depth_width || frame.height != depth_height || frame.bytes_per_pixel != 4)
-    return false;
+    { out.clear(); return false; }
   out.resize(depth_pixels);
   std::memcpy(out.data(), frame.data, depth_pixels * sizeof(float));
   return true;

@@ -12,18 +12,18 @@ constexpr int depth_height = 424;
 constexpr size_t depth_pixels = size_t(depth_width) * depth_height;
 struct CloudPoint { float x, y, z; uint32_t rgb; };
 
-inline std::vector<CloudPoint> sampleCloud(const libfreenect2::Registration &registration,
-                                          const libfreenect2::Frame &undistorted,
-                                          const Image &registered, int stride = 1)
+inline bool sampleCloudInto(const libfreenect2::Registration &registration,
+                            const libfreenect2::Frame &undistorted,
+                            const Image &registered, std::vector<CloudPoint> &points, int stride = 1)
 {
   using libfreenect2::Frame;
-  std::vector<CloudPoint> points;
+  points.clear();
   if (stride < 1 || stride > depth_height || !undistorted.data ||
       undistorted.width != depth_width || undistorted.height != depth_height ||
       undistorted.bytes_per_pixel != 4 || undistorted.format != Frame::Float || undistorted.status ||
       registered.width != depth_width || registered.height != depth_height ||
       registered.pixels.size() != depth_pixels)
-    return points;
+    return false;
   points.reserve(size_t((depth_width+stride-1)/stride) * ((depth_height+stride-1)/stride));
   for (int row = 0; row < depth_height; row += stride)
     for (int col = 0; col < depth_width; col += stride)
@@ -36,6 +36,15 @@ inline std::vector<CloudPoint> sampleCloud(const libfreenect2::Registration &reg
       point.rgb = registered.pixels[size_t(row) * depth_width + col];
       points.push_back(point);
     }
+  return true;
+}
+
+inline std::vector<CloudPoint> sampleCloud(const libfreenect2::Registration &registration,
+                                          const libfreenect2::Frame &undistorted,
+                                          const Image &registered, int stride = 1)
+{
+  std::vector<CloudPoint> points;
+  sampleCloudInto(registration, undistorted, registered, points, stride);
   return points;
 }
 
@@ -92,8 +101,8 @@ inline bool fitCloud(const std::vector<CloudPoint> &points, OrbitCamera &camera)
 
 // Perspective projection with per-pixel depth testing. The fixed raster is
 // stretched by GDI after rendering; no GL context or graphics dependency.
-inline bool renderCloud(const std::vector<CloudPoint> &points, const OrbitCamera &camera,
-                        Image &out, int width = 640, int height = 480)
+inline bool renderCloudInto(const std::vector<CloudPoint> &points, const OrbitCamera &camera,
+                            Image &out, std::vector<double> &zbuffer, int width = 640, int height = 480)
 {
   constexpr uint32_t background = 0x18202c;
   if (!camera.fitted || width < 1 || height < 1 || width > 1024 || height > 1024 ||
@@ -101,11 +110,11 @@ inline bool renderCloud(const std::vector<CloudPoint> &points, const OrbitCamera
       !std::isfinite(camera.zoom) || camera.zoom <= 0 ||
       !std::isfinite(camera.yaw) || !std::isfinite(camera.pitch) ||
       !std::isfinite(camera.cx) || !std::isfinite(camera.cy) || !std::isfinite(camera.cz))
-    return false;
+    { clearImage(out); return false; }
   out.width = width;
   out.height = height;
   out.pixels.assign(size_t(width) * height, background);
-  std::vector<double> zbuffer(out.pixels.size(), std::numeric_limits<double>::infinity());
+  zbuffer.assign(out.pixels.size(), std::numeric_limits<double>::infinity());
   const double cyaw = std::cos(camera.yaw), syaw = std::sin(camera.yaw);
   const double cpitch = std::cos(camera.pitch), spitch = std::sin(camera.pitch);
   const double distance = 3.0 * camera.radius / camera.zoom;
@@ -139,5 +148,12 @@ inline bool renderCloud(const std::vector<CloudPoint> &points, const OrbitCamera
       }
   }
   return true;
+}
+
+inline bool renderCloud(const std::vector<CloudPoint> &points, const OrbitCamera &camera,
+                        Image &out, int width = 640, int height = 480)
+{
+  std::vector<double> zbuffer;
+  return renderCloudInto(points, camera, out, zbuffer, width, height);
 }
 }

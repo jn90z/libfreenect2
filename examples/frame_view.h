@@ -16,14 +16,21 @@ struct Image
   std::vector<uint32_t> pixels; // Windows 32-bit BI_RGB: B,G,R,X byte order.
 };
 
+// Failed conversion must never leave an older image visible in recycled storage.
+inline void clearImage(Image &image)
+{
+  image.width = image.height = 0;
+  image.pixels.clear();
+}
+
 inline bool convertFrame(const libfreenect2::Frame &frame, libfreenect2::Frame::Type type,
                          Image &out, bool registered = false)
 {
   using libfreenect2::Frame;
   const bool color = type == Frame::Color;
   if (!color && type != Frame::Ir && type != Frame::Depth)
-    return false;
-  if (registered && !color) return false;
+    { clearImage(out); return false; }
+  if (registered && !color) { clearImage(out); return false; }
   const int width = color && !registered ? 1920 : 512;
   const int height = color && !registered ? 1080 : 424;
   if (!frame.data || frame.status != 0 ||
@@ -31,7 +38,7 @@ inline bool convertFrame(const libfreenect2::Frame &frame, libfreenect2::Frame::
       frame.bytes_per_pixel != 4 ||
       (color ? frame.format != Frame::BGRX && frame.format != Frame::RGBX
              : frame.format != Frame::Float))
-    return false;
+    { clearImage(out); return false; }
   out.width = width;
   out.height = height;
   out.pixels.resize(static_cast<size_t>(width) * height);

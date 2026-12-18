@@ -19,6 +19,7 @@
 #include "stream_health.h"
 #include "capture_settings.h"
 #include "viewer_preferences.h"
+#include "preview_builder.h"
 #include <sstream>
 #include <iomanip>
 #include <array>
@@ -66,79 +67,6 @@ constexpr int next_id = 115;
 constexpr int timeline_id = 116;
 constexpr int preview_top = 202;
 constexpr UINT_PTR refresh_timer = 1;
-
-struct Preview
-{
-  std::array<Image, 4> images;
-  std::vector<float> raw_depth;
-  std::vector<float> undistorted_depth;
-  std::vector<CloudPoint> cloud;
-  Freenect2Device::IrCameraParams ir{};
-  Freenect2Device::ColorCameraParams color{};
-  unsigned fps = 0;
-  uint64_t frame_sets = 0;
-  uint64_t invalid_frames = 0;
-  uint64_t recorded_sets = 0;
-  uint64_t recorded_bytes = 0;
-  std::array<SequenceHealth, 3> health{};
-  uint64_t wait_polls = 0;
-  float exposure = 0, gain = 0, gamma = 0;
-};
-
-// Live and offline streams use the same conversion and registration path.
-class PreviewBuilder
-{
-public:
-  PreviewBuilder(Freenect2Device::IrCameraParams ir, Freenect2Device::ColorCameraParams color)
-    : ir_(ir), color_(color), registration_(ir, color) {}
-  std::shared_ptr<Preview> build(const FrameMap &frames)
-  {
-    auto preview = std::make_shared<Preview>();
-    constexpr std::array<Frame::Type, 3> types{Frame::Color, Frame::Depth, Frame::Ir};
-    for (size_t i = 0; i < types.size(); ++i)
-    {
-      const auto found = frames.find(types[i]);
-      if (found == frames.end() || !found->second ||
-          !convertFrame(*found->second, types[i], preview->images[i]))
-        ++invalid_frames_;
-    }
-    if (!preview->images[0].pixels.empty())
-    {
-      const auto &color = *frames.at(Frame::Color);
-      preview->exposure = color.exposure;
-      preview->gain = color.gain;
-      preview->gamma = color.gamma;
-    }
-    // Preserve the decoded depth samples before the listener releases them.
-    if (!preview->images[1].pixels.empty())
-      copyDepth(*frames.at(Frame::Depth), preview->raw_depth);
-    if (!preview->images[0].pixels.empty() && !preview->images[1].pixels.empty())
-    {
-      registration_.apply(frames.at(Frame::Color), frames.at(Frame::Depth), &undistorted_,
-                         &registered_, true, &bigdepth_, color_map_.data());
-      if (convertFrame(registered_, Frame::Color, preview->images[3], true))
-      {
-        copyDepth(undistorted_, preview->undistorted_depth);
-        preview->ir = ir_;
-        preview->color = color_;
-        // One sample in each 2x2 block for the interactive preview. Export
-        // still uses the full resolution of the retained depth snapshot.
-        preview->cloud = sampleCloud(registration_, undistorted_, preview->images[3], 2);
-      }
-    }
-    preview->invalid_frames = invalid_frames_;
-    return preview;
-  }
-private:
-  Freenect2Device::IrCameraParams ir_;
-  Freenect2Device::ColorCameraParams color_;
-  Registration registration_;
-  Frame undistorted_{512,424,4,nullptr,Frame::Float};
-  Frame registered_{512,424,4,nullptr,Frame::BGRX};
-  Frame bigdepth_{1920,1082,4,nullptr,Frame::Float};
-  std::vector<int> color_map_ = std::vector<int>(512 * 424);
-  uint64_t invalid_frames_ = 0;
-};
 
 struct SensorSnapshot
 {
@@ -498,6 +426,44 @@ private:
   PlaybackCursor playback_;
 };
 
+// Window-thread-only offscreen raster. Retain GDI objects until a resize;
+// always restore the original bitmap before destruction.
+class BackBuffer
+{
+public:
+  BackBuffer() = default;
+  BackBuffer(const BackBuffer &) = delete;
+  BackBuffer &operator=(const BackBuffer &) = delete;
+  ~BackBuffer() { reset(); }
+
+  HDC ensure(HDC reference, int width, int height)
+  {
+    if (dc_ && width_ == width && height_ == height) return dc_;
+    reset();
+    if (width <= 0 || height <= 0) return nullptr;
+    dc_ = CreateCompatibleDC(reference);
+    bitmap_ = dc_ ? CreateCompatibleBitmap(reference, width, height) : nullptr;
+    previous_ = bitmap_ ? SelectObject(dc_, bitmap_) : nullptr;
+    if (!previous_ || previous_ == HGDI_ERROR) { reset(); return nullptr; }
+    width_ = width;
+    height_ = height;
+    return dc_;
+  }
+private:
+  void reset()
+  {
+    if (dc_ && previous_ && previous_ != HGDI_ERROR) SelectObject(dc_, previous_);
+    if (bitmap_) DeleteObject(bitmap_);
+    if (dc_) DeleteDC(dc_);
+    dc_ = nullptr; bitmap_ = nullptr; previous_ = nullptr;
+    width_ = height_ = 0;
+  }
+  HDC dc_ = nullptr;
+  HBITMAP bitmap_ = nullptr;
+  HGDIOBJ previous_ = nullptr;
+  int width_ = 0, height_ = 0;
+};
+
 struct Window
 {
   HWND start = nullptr;
@@ -533,6 +499,9 @@ struct Window
   bool dragging = false;
   POINT drag_last{};
   OrbitCamera orbit;
+  BackBuffer back_buffer;
+  Image rendered_cloud;
+  std::vector<double> cloud_zbuffer;
   std::vector<std::string> backends;
   std::vector<std::string> serials;
   SensorWorker sensor;
@@ -1258,10 +1227,8 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       const int width = area.right;
       const int height = area.bottom;
       // Paint to an off-screen bitmap to minimize flickering at 30 FPS.
-      HDC back = CreateCompatibleDC(dc);
-      HBITMAP bitmap = back ? CreateCompatibleBitmap(dc, width, height) : nullptr;
-      HGDIOBJ previous = bitmap ? SelectObject(back, bitmap) : nullptr;
-      HDC target = previous ? back : dc;
+      HDC back = state->back_buffer.ensure(dc, width, height);
+      HDC target = back ? back : dc;
       HBRUSH background = CreateSolidBrush(RGB(18, 23, 32));
       RECT canvas{0, preview_top - 4, width, height};
       FillRect(target, &canvas, background);
@@ -1279,13 +1246,14 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       }
       else if (state->cloud_mode)
       {
-        Image rendered;
+        auto &rendered = state->rendered_cloud;
         try
         {
           if (p && (state->orbit.fitted || fitCloud(p->cloud, state->orbit)))
-            renderCloud(p->cloud, state->orbit, rendered);
+            renderCloudInto(p->cloud, state->orbit, rendered, state->cloud_zbuffer);
+          else clearImage(rendered);
         }
-        catch (...) { rendered = Image{}; }
+        catch (...) { clearImage(rendered); }
         const std::string title = "3D point cloud | Drag to rotate | Wheel to zoom | " +
             std::to_string(p ? p->cloud.size() : 0) + " sampled points";
         panel(target, RECT{10, preview_top, width - 10, height - 10}, title.c_str(), &rendered);
@@ -1297,13 +1265,8 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         panel(target, RECT{split + 5, preview_top, width - 10, middle - 5}, "Depth | 512 x 424 | 0.5-4.5 m", p ? &p->images[1] : nullptr);
         panel(target, RECT{split + 5, middle + 5, width - 10, height - 10}, "Infrared | 512 x 424", p ? &p->images[2] : nullptr);
       }
-      if (previous)
-      {
+      if (back)
         BitBlt(dc, 0, preview_top - 4, width, (std::max)(0, height - preview_top + 4), back, 0, preview_top - 4, SRCCOPY);
-        SelectObject(back, previous);
-      }
-      if (bitmap) DeleteObject(bitmap);
-      if (back) DeleteDC(back);
       EndPaint(hwnd, &paint);
       return 0;
     }

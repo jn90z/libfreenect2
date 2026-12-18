@@ -516,7 +516,7 @@ if(BUILD_TESTING)
   endif()
   add_executable(frame_view_test tests/frame_view_test.cpp)
   target_include_directories(frame_view_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/examples)
-  target_link_libraries(frame_view_test PRIVATE freenect2 ${recording_zstd})
+  target_link_libraries(frame_view_test PRIVATE freenect2 ${recording_zstd} Threads::Threads)
   if(WIN32 AND TARGET zstd::libzstd_shared)
     add_custom_command(TARGET frame_view_test POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:zstd::libzstd_shared> $<TARGET_FILE_DIR:frame_view_test>

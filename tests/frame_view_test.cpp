@@ -7,6 +7,8 @@
 #include "stream_health.h"
 #include "capture_settings.h"
 #include "viewer_preferences.h"
+#include "preview_builder.h"
+#include <thread>
 #include <sstream>
 #include <limits>
 #include <iostream>
@@ -24,7 +26,7 @@ int main()
   color.format = Frame::BGRX;
   if (!convertFrame(color, Frame::Color, image) || (image.pixels[0] & 0xffffffu) != 0x21160bu) return 2;
   color.status = 1;
-  if (convertFrame(color, Frame::Color, image)) return 3;
+  if (convertFrame(color, Frame::Color, image) || !image.pixels.empty() || image.width || image.height) return 3;
 
   Frame depth(512, 424, 4);
   depth.format = Frame::Float;
@@ -81,7 +83,9 @@ int main()
   std::vector<float> copied;
   if (!copyDepth(raw, copied) || std::memcmp(copied.data(), samples.data(), depth_pixels * 4)) return 11;
   raw.status = 1;
-  if (copyDepth(raw, copied)) return 12;
+  if (copyDepth(raw, copied) || !copied.empty()) return 12;
+  raw.status = 0;
+  if (!copyDepth(raw, copied)) return 12;
   const auto readLE = [](const std::string &bytes, size_t offset) {
     uint32_t bits = 0;
     for (unsigned i = 0; i < 4; ++i)
@@ -484,6 +488,78 @@ int main()
   pref.serial = "invalid\nserial";
   std::ostringstream invalid_pref;
   if (writePreferences(invalid_pref, pref) || !invalid_pref.str().empty()) return 86;
-  std::cout << "Portable viewer conversions, exports, projection, measurements, recording, health, settings, compression, playback and preferences passed\n";
+  // Pool ownership survives a worker/UI handoff and a retained frozen frame.
+  std::shared_ptr<std::vector<int>> held;
+  {
+    RecyclePool<std::vector<int>, 1> pool;
+    auto first = pool.acquire();
+    first->assign(100, 42);
+    auto *first_storage = first.get();
+    held = first;
+    first.reset();
+    auto second = pool.acquire();
+    if (second.get() == first_storage || held->front() != 42) return 87;
+    auto *second_storage = second.get();
+    std::thread consumer([second = std::move(second)]() mutable { second.reset(); });
+    consumer.join();
+    auto reused = pool.acquire();
+    if (reused.get() != second_storage) return 88;
+  }
+  if (!held || held->front() != 42) return 89;
+  held.reset();
+
+  // Exercise the actual preview pipeline with synthetic color/depth/IR sets.
+  // Retaining a snapshot must prevent reuse of its memory, while releasing it
+  // permits the next frame to overwrite the same large vector allocations.
+  raw.status = 0;
+  color.status = 0;
+  color.format = Frame::BGRX;
+  color.exposure = 8.0f;
+  Frame ir_frame(512, 424, 4, nullptr, Frame::Float);
+  std::memset(ir_frame.data, 0, depth_pixels*4);
+  libfreenect2::FrameMap synthetic{{Frame::Color,&color},{Frame::Depth,&raw},{Frame::Ir,&ir_frame}};
+  PreviewBuilder builder(intrinsics, color_params);
+  auto frozen = builder.build(synthetic);
+  if (frozen->raw_depth.size() != depth_pixels || frozen->raw_depth[0] != 1000.0f ||
+      frozen->images[0].pixels.empty() || frozen->images[3].pixels.empty() ||
+      frozen->exposure != 8.0f) return 90;
+  const float next_depth = 2000.0f;
+  std::memcpy(raw.data, &next_depth, sizeof(next_depth));
+  auto latest = builder.build(synthetic);
+  if (latest.get() == frozen.get() || latest->raw_depth[0] != 2000.0f || frozen->raw_depth[0] != 1000.0f) return 91;
+  const auto *preview_slot = latest.get();
+  const auto *color_storage = latest->images[0].pixels.data();
+  const auto *depth_storage = latest->raw_depth.data();
+  const auto *cloud_storage = latest->cloud.data();
+  latest->recorded_sets = 99;
+  latest.reset();
+  latest = builder.build(synthetic);
+  if (latest.get() != preview_slot || latest->images[0].pixels.data() != color_storage ||
+      latest->raw_depth.data() != depth_storage || latest->cloud.data() != cloud_storage ||
+      latest->recorded_sets) return 92;
+  latest.reset();
+  color.status = 1;
+  synthetic.erase(Frame::Depth);
+  latest = builder.build(synthetic);
+  if (latest.get() != preview_slot || !latest->images[0].pixels.empty() ||
+      !latest->images[1].pixels.empty() || !latest->images[3].pixels.empty() ||
+      !latest->raw_depth.empty() || !latest->undistorted_depth.empty() || !latest->cloud.empty() ||
+      latest->exposure != 0 || latest->invalid_frames != 2 || frozen->raw_depth[0] != 1000.0f) return 93;
+  // Reusable z-buffer and image must produce identical projection results.
+  OrbitCamera reusable_camera;
+  if (!fitCloud(cloud, reusable_camera)) return 94;
+  Image reused_render, reference_render;
+  std::vector<double> zscratch;
+  if (!renderCloudInto(cloud, reusable_camera, reused_render, zscratch, 64,64) ||
+      !renderCloud(cloud, reusable_camera, reference_render, 64,64) ||
+      reused_render.pixels != reference_render.pixels) return 95;
+  const auto *zdata = zscratch.data();
+  const auto *rdata = reused_render.pixels.data();
+  if (!renderCloudInto(cloud, reusable_camera, reused_render, zscratch, 64,64) ||
+      zscratch.data() != zdata || reused_render.pixels.data() != rdata) return 96;
+  reusable_camera.reset();
+  if (renderCloudInto(cloud, reusable_camera, reused_render, zscratch, 64,64) ||
+      !reused_render.pixels.empty()) return 97;
+  std::cout << "Portable viewer conversions, exports, projection, measurement, recording, settings, playback and buffer recycling passed\n";
   return 0;
 }
