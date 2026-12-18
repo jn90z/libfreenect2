@@ -20,6 +20,7 @@ using libfreenect2::Frame;
 constexpr char magic[] = "K2REC001";
 constexpr char compressed_magic[] = "K2REC002";
 enum class Version { v1, v2 };
+inline bool validVersion(Version version) { return version == Version::v1 || version == Version::v2; }
 constexpr size_t color_bytes = 1920 * 1080 * 4;
 constexpr size_t depth_bytes = 512 * 424 * 4;
 constexpr size_t payload_bytes = color_bytes + 2 * depth_bytes;
@@ -100,23 +101,37 @@ bool readFields(std::istream &in, Params &p, const std::array<float Params::*, N
 inline bool writeHeader(std::ostream &out, const Device::IrCameraParams &ir, const Device::ColorCameraParams &color,
                         Version version = Version::v1)
 {
-  return littleEndian() && validCalibration(ir, color) && put(out, version == Version::v2 ? compressed_magic : magic, 8) &&
+  return littleEndian() && validVersion(version) && validCalibration(ir, color) && put(out, version == Version::v2 ? compressed_magic : magic, 8) &&
       writeFields(out, ir, ir_fields) && writeFields(out, color, color_fields);
 }
 inline bool readHeader(std::istream &in, Device::IrCameraParams &ir, Device::ColorCameraParams &color, Version &version)
 {
   char tag[8]{};
   if (!littleEndian() || !get(in, tag, sizeof(tag))) return false;
-  if (std::memcmp(tag, magic, sizeof(tag)) == 0) version = Version::v1;
-  else if (std::memcmp(tag, compressed_magic, sizeof(tag)) == 0) version = Version::v2;
+  Version parsed_version;
+  if (std::memcmp(tag, magic, sizeof(tag)) == 0) parsed_version = Version::v1;
+  else if (std::memcmp(tag, compressed_magic, sizeof(tag)) == 0) parsed_version = Version::v2;
   else return false;
-  return readFields(in, ir, ir_fields) && readFields(in, color, color_fields) && validCalibration(ir, color);
+  // Never publish partial calibration from a damaged or truncated header.
+  Device::IrCameraParams parsed_ir{};
+  Device::ColorCameraParams parsed_color{};
+  if (!readFields(in, parsed_ir, ir_fields) || !readFields(in, parsed_color, color_fields) ||
+      !validCalibration(parsed_ir, parsed_color)) return false;
+  ir = parsed_ir;
+  color = parsed_color;
+  version = parsed_version;
+  return true;
 }
 // Legacy helper refuses a v2 header rather than accidentally parsing raw data.
 inline bool readHeader(std::istream &in, Device::IrCameraParams &ir, Device::ColorCameraParams &color)
 {
   Version version{};
-  return readHeader(in, ir, color, version) && version == Version::v1;
+  Device::IrCameraParams parsed_ir{};
+  Device::ColorCameraParams parsed_color{};
+  if (!readHeader(in, parsed_ir, parsed_color, version) || version != Version::v1) return false;
+  ir = parsed_ir;
+  color = parsed_color;
+  return true;
 }
 
 class Codec
@@ -124,7 +139,7 @@ class Codec
 public:
   bool writeBlock(std::ostream &out, const unsigned char *data, size_t bytes, uint64_t &written)
   {
-    if (!validSize(bytes)) return false;
+    if (!littleEndian() || !data || !validSize(bytes)) return false;
     if (!encoder_)
     {
       encoder_.reset(ZSTD_createCCtx());
@@ -150,10 +165,16 @@ public:
   {
     uint32_t stored = 0;
     // Never allocate from an unchecked length or trust a file's decoded size.
-    if (!validSize(bytes) || !get(in, &stored, sizeof(stored)) || !stored ||
+    if (!littleEndian() || !data || !validSize(bytes) || !get(in, &stored, sizeof(stored)) || stored < 5 ||
         stored > ZSTD_compressBound(bytes)) return false;
     buffer_.resize(stored);
+    // K2REC v2 requires a checksummed ordinary Zstandard frame, even
+    // though Zstandard itself permits unchecked frames. RFC 8878 section
+    // 3.1.1.1.1: byte after the four-byte magic, bit 2 is checksum flag.
+    // https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1.1.1.1
     if (!get(in, buffer_.data(), stored) ||
+        buffer_[0] != 0x28 || buffer_[1] != 0xb5 ||
+        buffer_[2] != 0x2f || buffer_[3] != 0xfd || !(buffer_[4] & 0x04u) ||
         ZSTD_getFrameContentSize(buffer_.data(), stored) != bytes ||
         ZSTD_findFrameCompressedSize(buffer_.data(), stored) != stored) return false;
     if (!decoder_) decoder_.reset(ZSTD_createDCtx());
@@ -227,7 +248,7 @@ enum class ReadResult { frame, end, invalid };
 inline ReadResult readSet(std::istream &in, FrameSet &set, Version version = Version::v1, Codec *codec = nullptr)
 {
   uint8_t marker = 0;
-  if (!littleEndian() || !get(in, &marker, 1)) return ReadResult::invalid;
+  if (!littleEndian() || !validVersion(version) || !get(in, &marker, 1)) return ReadResult::invalid;
   if (marker == 0) return in.peek() == std::char_traits<char>::eof() && in.eof() && !in.bad() ?
       ReadResult::end : ReadResult::invalid;
   if (marker != 1 || !get(in, &set.delta_us, 8)) return ReadResult::invalid;

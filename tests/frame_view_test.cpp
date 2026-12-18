@@ -378,6 +378,66 @@ int main()
   std::istringstream block_input(block.str(), std::ios::binary);
   if (!decoder.readBlock(block_input, read.depth.data, rec::depth_bytes) ||
       std::memcmp(read.depth.data, written.depth.data, rec::depth_bytes)) return 61;
+  // A valid Zstandard frame without a checksum is not a valid K2REC v2
+  // block. Generate one using the library rather than corrupting the flag.
+  std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> unchecked_context(
+      ZSTD_createCCtx(), &ZSTD_freeCCtx);
+  std::vector<unsigned char> unchecked(ZSTD_compressBound(rec::depth_bytes));
+  if (!unchecked_context ||
+      ZSTD_isError(ZSTD_CCtx_setParameter(unchecked_context.get(), ZSTD_c_checksumFlag, 0))) return 98;
+  const size_t unchecked_size = ZSTD_compress2(unchecked_context.get(), unchecked.data(),
+      unchecked.size(), written.ir.data, rec::depth_bytes);
+  if (ZSTD_isError(unchecked_size) || unchecked_size < 5 ||
+      ZSTD_getFrameContentSize(unchecked.data(), unchecked_size) != rec::depth_bytes ||
+      (unchecked[4] & 0x04u) != 0) return 99;
+  const uint32_t unchecked_length = static_cast<uint32_t>(unchecked_size);
+  std::ostringstream unchecked_block(std::ios::binary);
+  if (!rec::put(unchecked_block, &unchecked_length, 4) ||
+      !rec::put(unchecked_block, unchecked.data(), unchecked_size)) return 100;
+  std::istringstream unchecked_input(unchecked_block.str(), std::ios::binary);
+  if (decoder.readBlock(unchecked_input, read.ir.data, rec::depth_bytes)) return 101;
+  // Two independently valid compressed frames in one block are forbidden.
+  std::ostringstream small_block(std::ios::binary);
+  uint64_t small_bytes = 0;
+  if (!encoder.writeBlock(small_block, written.ir.data, rec::depth_bytes, small_bytes)) return 102;
+  const auto small_payload = small_block.str().substr(4);
+  const uint32_t joined_length = static_cast<uint32_t>(small_payload.size() * 2);
+  if (joined_length > ZSTD_compressBound(rec::depth_bytes)) return 103;
+  std::ostringstream joined(std::ios::binary);
+  if (!rec::put(joined, &joined_length, 4) ||
+      !rec::put(joined, small_payload.data(), small_payload.size()) ||
+      !rec::put(joined, small_payload.data(), small_payload.size())) return 104;
+  std::istringstream joined_input(joined.str(), std::ios::binary);
+  if (decoder.readBlock(joined_input, read.ir.data, rec::depth_bytes)) return 105;
+  // Rejected blocks must not poison the reused decoder context.
+  std::istringstream recovered_block(small_block.str(), std::ios::binary);
+  if (!decoder.readBlock(recovered_block, read.ir.data, rec::depth_bytes) ||
+      std::memcmp(read.ir.data, written.ir.data, rec::depth_bytes)) return 106;
+  std::ostringstream null_output(std::ios::binary);
+  uint64_t null_bytes = 0;
+  std::istringstream null_input(small_block.str(), std::ios::binary);
+  if (encoder.writeBlock(null_output, nullptr, rec::depth_bytes, null_bytes) ||
+      decoder.readBlock(null_input, nullptr, rec::depth_bytes) ||
+      !null_output.str().empty() || null_bytes || null_input.tellg() != std::streampos(0)) return 107;
+
+  // A truncated header (or unsupported version for legacy-only callers)
+  // must leave the previous calibration and format unchanged.
+  decltype(intrinsics) unchanged_ir = intrinsics;
+  decltype(color_params) unchanged_color = color_params;
+  unchanged_ir.fx = 1234.0f;
+  unchanged_color.fx = 4321.0f;
+  auto unchanged_version = rec::Version::v1;
+  std::istringstream partial_header(packed.substr(0, 12), std::ios::binary);
+  if (rec::readHeader(partial_header, unchanged_ir, unchanged_color, unchanged_version) ||
+      unchanged_ir.fx != 1234.0f || unchanged_color.fx != 4321.0f ||
+      unchanged_version != rec::Version::v1) return 108;
+  std::istringstream unsupported_header(packed, std::ios::binary);
+  if (rec::readHeader(unsupported_header, unchanged_ir, unchanged_color) ||
+      unchanged_ir.fx != 1234.0f || unchanged_color.fx != 4321.0f) return 109;
+  std::ostringstream unsupported_capture(std::ios::binary);
+  if (rec::writeHeader(unsupported_capture, intrinsics, color_params, static_cast<rec::Version>(99)) ||
+      !unsupported_capture.str().empty()) return 110;
+
   // Indexing reads headers and skips payloads, supporting both format versions.
   const auto never_cancel = []{ return false; };
   std::istringstream legacy_index_input(bytes, std::ios::binary);

@@ -29,7 +29,7 @@ RecordingIndex buildIndex(std::istream &in, Version version, Cancelled cancelled
 {
   RecordingIndex index;
   max_entries = (std::min)(max_entries, index_limit);
-  if (!littleEndian()) return index;
+  if (!littleEndian() || !validVersion(version)) return index;
   const auto first = in.tellg();
   if (first == std::streampos(-1)) return index;
   in.seekg(0, std::ios::end);
@@ -61,7 +61,7 @@ RecordingIndex buildIndex(std::istream &in, Version version, Cancelled cancelled
       const size_t raw = stream == 0 ? color_bytes : depth_bytes;
       uint32_t stored = static_cast<uint32_t>(raw);
       if (version == Version::v2 &&
-          (!get(in, &stored, sizeof(stored)) || !stored || stored > ZSTD_compressBound(raw))) return index;
+          (!get(in, &stored, sizeof(stored)) || stored < 5 || stored > ZSTD_compressBound(raw))) return index;
       const auto payload = in.tellg();
       if (payload == std::streampos(-1) || payload > end ||
           static_cast<std::streamoff>(stored) > end - payload) return index;
