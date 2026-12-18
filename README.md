@@ -28,6 +28,7 @@ See the [portable application guide](PORTABLE.md) included in each ZIP.
 - CPU depth processing; selectable OpenCL/CUDA backends when compiled and initialized successfully.
 - Firmware information, frame-set rate and rejected/missing frame counts.
 - Interactive colored 3D view: click **3D view**, drag to orbit, scroll to zoom, and use **Reset view** to refit. Preview samples every second depth row and column in the 0.5–4.5 m display range; PLY export remains full-resolution.
+- Frozen-frame measurement: click **Measure**, select A and B on registered color, and inspect camera-axis depth, slant range and 3D separation in millimeters. Measurements use the factory depth calibration, within the 0.5–4.5 m display range; this is an engineering estimate, not certified metrology. Capture may continue in the background; both selections and exports use the same frozen frame.
 - Snapshot export:
 
 | Format | Content |

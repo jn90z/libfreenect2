@@ -12,6 +12,9 @@
 #include "frame_view.h"
 #include "snapshot_bmp.h"
 #include "data_export.h"
+#include "measurement.h"
+#include <sstream>
+#include <iomanip>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -46,6 +49,7 @@ constexpr UINT snapshot_cloud_id = 207;
 constexpr int backend_id = 105;
 constexpr int cloud_id = 106;
 constexpr int reset_view_id = 107;
+constexpr int measure_id = 108;
 constexpr int preview_top = 132;
 constexpr UINT_PTR refresh_timer = 1;
 
@@ -291,6 +295,10 @@ struct Window
   HWND backend_label = nullptr;
   HWND cloud_toggle = nullptr;
   HWND reset_view = nullptr;
+  HWND measure_toggle = nullptr;
+  std::shared_ptr<const Preview> measurement_preview;
+  std::unique_ptr<MeasurementSession> measurement;
+  bool invalid_point = false;
   bool cloud_mode = false;
   bool dragging = false;
   POINT drag_last{};
@@ -310,6 +318,12 @@ void text(HDC dc, RECT rectangle, const char *label, COLORREF color, UINT flags)
   DrawTextA(dc, label, -1, &rectangle, flags);
 }
 
+ImageRect panelImageRect(RECT rect, const Image &image)
+{
+  return fitImage({int(rect.left+8), int(rect.top+34), int(rect.right-rect.left-16),
+                   int(rect.bottom-rect.top-42)}, image.width, image.height);
+}
+
 void panel(HDC dc, RECT rect, const char *label, const Image *image)
 {
   HBRUSH fill = CreateSolidBrush(RGB(30, 38, 50));
@@ -320,6 +334,7 @@ void panel(HDC dc, RECT rect, const char *label, const Image *image)
   caption.top += 7;
   caption.bottom = caption.top + 25;
   text(dc, caption, label, RGB(230, 238, 247), DT_LEFT | DT_SINGLELINE);
+  const auto fitted = image ? panelImageRect(rect, *image) : ImageRect{};
   rect.top += 34;
   rect.left += 8; rect.right -= 8; rect.bottom -= 8;
   if (rect.right <= rect.left || rect.bottom <= rect.top) return;
@@ -328,10 +343,7 @@ void panel(HDC dc, RECT rect, const char *label, const Image *image)
     text(dc, rect, "No frame", RGB(144, 160, 180), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     return;
   }
-  const double scale = (std::min)(double(rect.right - rect.left) / image->width,
-                                 double(rect.bottom - rect.top) / image->height);
-  const int width = static_cast<int>(image->width * scale);
-  const int height = static_cast<int>(image->height * scale);
+  if (fitted.width <= 0 || fitted.height <= 0) return;
   BITMAPINFO info{};
   info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
   info.bmiHeader.biWidth = image->width;
@@ -340,10 +352,105 @@ void panel(HDC dc, RECT rect, const char *label, const Image *image)
   info.bmiHeader.biBitCount = 32;
   info.bmiHeader.biCompression = BI_RGB;
   SetStretchBltMode(dc, COLORONCOLOR);
-  StretchDIBits(dc, rect.left + (rect.right - rect.left - width) / 2,
-                rect.top + (rect.bottom - rect.top - height) / 2, width, height,
+  StretchDIBits(dc, fitted.left, fitted.top, fitted.width, fitted.height,
                 0, 0, image->width, image->height, image->pixels.data(),
                 &info, DIB_RGB_COLORS, SRCCOPY);
+}
+
+RECT measurementPanel(HWND hwnd)
+{
+  RECT rect{};
+  GetClientRect(hwnd, &rect);
+  return {10, preview_top, rect.right-10, rect.bottom-10};
+}
+
+void leaveMeasurement(Window &state)
+{
+  state.measurement.reset();
+  state.measurement_preview.reset();
+  state.invalid_point = false;
+  SetWindowTextA(state.measure_toggle, "Measure");
+  SetWindowTextA(state.reset_view, "Reset view");
+}
+
+void toggleMeasurement(HWND hwnd, Window &state)
+{
+  if (state.measurement) { leaveMeasurement(state); return; }
+  const auto preview = state.preview;
+  if (!preview || preview->undistorted_depth.size() != depth_pixels || preview->images[3].pixels.empty())
+    return;
+  try
+  {
+    state.measurement = std::make_unique<MeasurementSession>(preview->undistorted_depth, preview->ir, preview->color);
+    state.measurement_preview = preview;
+    state.invalid_point = false;
+    state.cloud_mode = false;
+    state.dragging = false;
+    if (GetCapture() == hwnd) ReleaseCapture();
+    SetWindowTextA(state.cloud_toggle, "3D view");
+    SetWindowTextA(state.measure_toggle, "Exit measure");
+    SetWindowTextA(state.reset_view, "Clear points");
+  }
+  catch (...)
+  {
+    leaveMeasurement(state);
+    MessageBoxA(hwnd, "Measurement requires a valid registered depth snapshot.", "Measurement", MB_OK | MB_ICONERROR);
+  }
+}
+
+std::string measurementStatus(const Window &state, bool running)
+{
+  std::ostringstream out;
+  out << "Frozen frame " << state.measurement_preview->frame_sets
+      << (running ? " | Capture continues in background" : " | Capture stopped") << "\r\n";
+  if (state.invalid_point)
+    out << "Invalid depth at selection. Choose a valid point (0.5-4.5 m).";
+  else
+  {
+    out << std::fixed << std::setprecision(1);
+    const auto &a = state.measurement->first();
+    const auto &b = state.measurement->second();
+    if (!a) out << "Click registered color to select point A.";
+    else if (!b) out << "A: Z " << a->z*1000 << " mm, range " << a->rangeMm()
+                     << " mm | Select point B.";
+    else out << "A Z/range: " << a->z*1000 << "/" << a->rangeMm() << " mm | B: "
+             << b->z*1000 << "/" << b->rangeMm() << " mm | Distance " << distanceMm(*a,*b) << " mm";
+  }
+  return out.str();
+}
+
+void drawMeasurements(HDC dc, ImageRect fitted, const MeasurementSession &session)
+{
+  const auto &a = session.first();
+  const auto &b = session.second();
+  if (!a) return;
+  const auto pa = pixelToScreen(fitted, a->pixel, depth_width, depth_height);
+  const auto pb = b ? pixelToScreen(fitted, b->pixel, depth_width, depth_height) : std::nullopt;
+  if (!pa) return;
+  const int saved = SaveDC(dc);
+  if (!saved) return;
+  IntersectClipRect(dc, fitted.left, fitted.top, fitted.left+fitted.width, fitted.top+fitted.height);
+  HPEN pen = CreatePen(PS_SOLID, 2, RGB(246, 198, 43));
+  if (pen)
+  {
+    HGDIOBJ old = SelectObject(dc, pen);
+    if (pb)
+    {
+      MoveToEx(dc, pa->col, pa->row, nullptr);
+      LineTo(dc, pb->col, pb->row);
+    }
+    const auto marker = [&](PixelPosition p, const char *label) {
+      MoveToEx(dc, p.col-7, p.row, nullptr); LineTo(dc, p.col+8, p.row);
+      MoveToEx(dc, p.col, p.row-7, nullptr); LineTo(dc, p.col, p.row+8);
+      RECT caption{p.col+9, p.row-16, p.col+36, p.row+2};
+      text(dc, caption, label, RGB(246,198,43), DT_LEFT | DT_SINGLELINE);
+    };
+    marker(*pa, "A");
+    if (pb) marker(*pb, "B");
+    SelectObject(dc, old);
+    DeleteObject(pen);
+  }
+  RestoreDC(dc, saved);
 }
 
 std::string selectedSerial(const Window &state)
@@ -379,7 +486,7 @@ void updateDevices(Window &state, const std::vector<std::string> &serials)
 
 void saveSnapshot(HWND hwnd, const Window &state)
 {
-  const auto preview = state.preview; // Keep the displayed frame immutable during the dialog.
+  const auto preview = state.measurement_preview ? state.measurement_preview : state.preview; // Freeze the displayed frame for export.
   if (!preview) return;
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
@@ -448,6 +555,7 @@ void update(HWND hwnd, Window &state)
     status += " | " + std::to_string(snapshot.preview->fps) + " FPS\r\n" +
         std::to_string(snapshot.preview->frame_sets) + " frame sets | " +
         std::to_string(snapshot.preview->invalid_frames) + " rejected/missing frames";
+  if (state.measurement) status = measurementStatus(state, running);
   if (status != state.status_text)
   {
     state.status_text = status;
@@ -458,16 +566,18 @@ void update(HWND hwnd, Window &state)
   EnableWindow(state.device, !running && !state.closing);
   EnableWindow(state.backend, !running && !state.closing);
   EnableWindow(state.refresh, !running && !state.closing);
-  EnableWindow(state.save, snapshot.preview && !state.closing);
+  EnableWindow(state.save, (snapshot.preview || state.measurement_preview) && !state.closing);
   EnableWindow(state.cloud_toggle, !state.closing);
-  EnableWindow(state.reset_view, state.cloud_mode && !state.closing);
+  EnableWindow(state.reset_view, (state.cloud_mode || state.measurement) && !state.closing);
+  EnableWindow(state.measure_toggle, !state.closing && (state.measurement ||
+      (snapshot.preview && snapshot.preview->undistorted_depth.size() == depth_pixels)));
   if (state.preview != snapshot.preview)
   {
     state.preview = snapshot.preview;
     RECT area{};
     GetClientRect(hwnd, &area);
     area.top = preview_top;
-    InvalidateRect(hwnd, &area, FALSE);
+    if (!state.measurement) InvalidateRect(hwnd, &area, FALSE);
   }
   if (state.closing && !running)
   {
@@ -508,10 +618,12 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
           330, 46, 100, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(cloud_id)), instance, nullptr);
       state->reset_view = CreateWindowA("BUTTON", "Reset view", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
           438, 46, 100, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(reset_view_id)), instance, nullptr);
+      state->measure_toggle = CreateWindowA("BUTTON", "Measure", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          546, 46, 100, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(measure_id)), instance, nullptr);
       state->status = CreateWindowA("STATIC", "Connect a Kinect v2, then select Start.",
           WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 79, 650, 48, hwnd, nullptr, instance, nullptr);
-      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view) return -1;
-      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view})
+      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view || !state->measure_toggle) return -1;
+      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view, state->measure_toggle})
         SendMessageA(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
       SendMessageA(state->device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
       SendMessageA(state->device, CB_SETCURSEL, 0, 0);
@@ -532,6 +644,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case WM_COMMAND:
       if (!state->closing && LOWORD(wparam) == start_id && HIWORD(wparam) == BN_CLICKED)
       {
+        leaveMeasurement(*state);
         state->orbit.reset();
         state->sensor.start(selectedSerial(*state), selectedBackend(*state));
       }
@@ -540,6 +653,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       if (!state->closing && LOWORD(wparam) == snapshot_id && HIWORD(wparam) == BN_CLICKED) saveSnapshot(hwnd, *state);
       if (!state->closing && LOWORD(wparam) == cloud_id && HIWORD(wparam) == BN_CLICKED)
       {
+        leaveMeasurement(*state);
         state->cloud_mode = !state->cloud_mode;
         state->dragging = false;
         if (GetCapture() == hwnd) ReleaseCapture();
@@ -548,12 +662,30 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       }
       if (!state->closing && LOWORD(wparam) == reset_view_id && HIWORD(wparam) == BN_CLICKED)
       {
-        state->orbit.reset();
+        if (state->measurement) { state->measurement->clear(); state->invalid_point = false; }
+        else state->orbit.reset();
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      if (!state->closing && LOWORD(wparam) == measure_id && HIWORD(wparam) == BN_CLICKED)
+      {
+        toggleMeasurement(hwnd, *state);
         InvalidateRect(hwnd, nullptr, FALSE);
       }
       update(hwnd, *state);
       return 0;
     case WM_LBUTTONDOWN:
+      if (state->measurement && !state->closing)
+      {
+        const auto fitted = panelImageRect(measurementPanel(hwnd), state->measurement_preview->images[3]);
+        const auto pixel = screenToPixel(fitted, GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), depth_width, depth_height);
+        if (pixel)
+        {
+          state->invalid_point = !state->measurement->select(*pixel);
+          update(hwnd, *state);
+          InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+      }
       if (state->cloud_mode && GET_Y_LPARAM(lparam) >= preview_top)
       {
         state->dragging = true;
@@ -622,7 +754,14 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       const LONG split = width / 2;
       const LONG middle = preview_top + (height - preview_top) / 2;
       const auto *p = state->preview.get();
-      if (state->cloud_mode)
+      if (state->measurement)
+      {
+        const RECT rect = measurementPanel(hwnd);
+        const auto &image = state->measurement_preview->images[3];
+        panel(target, rect, "Frozen registered color | Select two points", &image);
+        drawMeasurements(target, panelImageRect(rect, image), *state->measurement);
+      }
+      else if (state->cloud_mode)
       {
         Image rendered;
         try

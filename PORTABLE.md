@@ -13,6 +13,8 @@ Maintainer: Joseph Niksa ([@jn90z](https://github.com/jn90z)).
 
 7. Click **3D view** to switch from the four camera panels to a live colored point cloud. Drag to orbit, scroll to zoom, and click **Reset view** to fit the scene again. The preview samples every second row and column in the 0.5–4.5 m display range; PLY exports retain full-resolution valid points. Click **Camera views** to return.
 
+8. Click **Measure** after receiving registered depth. The displayed image freezes while capture can continue. Click two points in the registered image to see camera-axis Z and straight-line 3D separation in millimeters. Each selected point also shows range from the camera origin; invalid or out-of-range samples are rejected. **Clear points** clears selections; a third valid click starts a new pair. **Exit measure** returns to camera views. The snapshot menu exports the frozen frame while measuring. Measurements use factory calibration and are estimates, not calibrated metrology.
+
 The viewer offers CPU and any compiled OpenCL/CUDA depth backends. A selected backend must initialize successfully; if not, select CPU. OpenGL remains a Protonect-only option for now. Run `Protonect.exe --list-pipelines` to list compiled backends (not runtime GPU availability); `dump` is library-only and is not a viewer selection. See `licenses/CREDITS.md` for provenance. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
 
 ## Portability

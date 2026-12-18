@@ -1,6 +1,7 @@
 #include "frame_view.h"
 #include "snapshot_bmp.h"
 #include "data_export.h"
+#include "measurement.h"
 #include <sstream>
 #include <limits>
 #include <iostream>
@@ -145,6 +146,34 @@ int main()
   const auto sampled = sampleCloud(sampling, raw, rgb, 2);
   if (sampled.size() != 1 || sampled[0].z != 1.0f || sampled[0].rgb != 0x112233u ||
       !sampleCloud(sampling, raw, rgb, 0).empty()) return 25;
-  std::cout << "Portable viewer conversions, exports and 3D projection passed\n";
+  // Letterboxing must use the identical rectangle for rendering and clicking.
+  const auto fitted = fitImage({0,0,800,600}, 512,424);
+  if (fitted.width != 724 || fitted.height != 600 || fitted.left != 38 ||
+      screenToPixel(fitted, 37, 0, 512,424) || screenToPixel(fitted,762,0,512,424)) return 26;
+  const auto pixel = screenToPixel(fitted, 761,599,512,424);
+  if (!pixel || pixel->col != 511 || pixel->row != 423) return 27;
+  const auto center = pixelToScreen(fitted, {256,212},512,424);
+  if (!center || !screenToPixel(fitted,center->col,center->row,512,424)) return 28;
+
+  std::vector<float> measure(depth_pixels, 0.0f);
+  measure[0] = 1000.0f;
+  measure[100] = 1000.0f; // one meter to the right using fx=100
+  measure[101] = 2000.0f;
+  measure[102] = std::numeric_limits<float>::quiet_NaN();
+  measure[103] = 4600.0f;
+  measure[104] = 300.0f;
+  MeasurementSession session(measure, intrinsics, color_params);
+  measure[0] = 4000.0f; // original data can change after freezing
+  if (!session.select({0,0}) || !session.first() ||
+      std::abs(session.first()->rangeMm()-1000.0) > 0.01 ||
+      session.select({102,0}) || session.select({103,0}) || session.select({104,0}) || session.select({512,0}) || session.second()) return 29;
+  if (!session.select({100,0}) || !session.second() ||
+      std::abs(distanceMm(*session.first(),*session.second())-1000.0) > 0.01) return 30;
+  if (!session.select({101,0}) || session.second() || session.first()->z != 2.0) return 31;
+  session.clear();
+  if (session.first() || session.second()) return 32;
+  if (!session.select({0,0}) || !session.select({101,0}) ||
+      std::abs(distanceMm(*session.first(),*session.second()) - std::hypot(2.02,1.0)*1000) > 0.01) return 33;
+  std::cout << "Portable viewer conversions, exports, projection and frozen measurements passed\n";
   return 0;
 }
