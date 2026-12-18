@@ -3,10 +3,12 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <commdlg.h>
 #include <libfreenect2/libfreenect2.hpp>
 #include <libfreenect2/frame_listener_impl.h>
 #include <libfreenect2/packet_pipeline.h>
 #include "frame_view.h"
+#include "snapshot_bmp.h"
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -16,6 +18,10 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
+#include <filesystem>
+#include <fstream>
+#include <cwchar>
 
 namespace
 {
@@ -24,12 +30,26 @@ using namespace kinect_viewer;
 using Clock = std::chrono::steady_clock;
 constexpr int start_id = 100;
 constexpr int stop_id = 101;
+constexpr int refresh_id = 102;
+constexpr int snapshot_id = 103;
+constexpr int device_id = 104;
+constexpr UINT snapshot_color_id = 201;
+constexpr UINT snapshot_depth_id = 202;
+constexpr UINT snapshot_ir_id = 203;
+constexpr int preview_top = 96;
 constexpr UINT_PTR refresh_timer = 1;
 
 struct Preview
 {
   std::array<Image, 3> images;
   unsigned fps = 0;
+};
+
+struct SensorSnapshot
+{
+  std::string status;
+  std::shared_ptr<const Preview> preview;
+  std::vector<std::string> serials;
 };
 
 class SensorWorker
@@ -40,55 +60,83 @@ public:
   void stop() { stop_.store(true); }
   void join() { if (worker_.joinable()) worker_.join(); }
 
-  void start()
+  void start(std::string serial) { launch(false, std::move(serial)); }
+  void refresh() { launch(true, {}); }
+
+  SensorSnapshot snapshot()
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return {status_, latest_, serials_};
+  }
+
+private:
+  void launch(bool scan_only, std::string serial)
   {
     if (running()) return;
     join();
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      latest_.reset();
+      if (!scan_only) latest_.reset();
       status_ = "Searching for Kinect v2...";
     }
     stop_ = false;
     running_ = true;
-    try { worker_ = std::thread(&SensorWorker::run, this); }
+    try { worker_ = std::thread(&SensorWorker::run, this, scan_only, std::move(serial)); }
     catch (...) { running_ = false; setStatus("Unable to start sensor worker."); }
   }
 
-  std::pair<std::string, std::shared_ptr<const Preview>> snapshot()
+  std::vector<std::string> enumerate(Freenect2 &context)
   {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return {status_, latest_};
+    std::vector<std::string> serials;
+    const int count = context.enumerateDevices();
+    for (int i = 0; i < count; ++i)
+      serials.push_back(context.getDeviceSerialNumber(i));
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      serials_ = serials;
+    }
+    return serials;
   }
 
-private:
   void setStatus(std::string status)
   {
     std::lock_guard<std::mutex> lock(mutex_);
     status_ = std::move(status);
   }
 
-  void run()
+  void run(bool scan_only, std::string serial)
   {
-    try { capture(); }
+    try { capture(scan_only, std::move(serial)); }
     catch (const std::exception &e) { setStatus(std::string("Sensor error: ") + e.what()); }
     catch (...) { setStatus("Unexpected sensor error."); }
     running_ = false;
   }
 
-  void capture()
+  void capture(bool scan_only, std::string serial)
   {
     // The context owns devices and the pipeline; keep the listener alive
     // until the context has drained and closed its device.
     SyncMultiFrameListener listener(Frame::Color | Frame::Ir | Frame::Depth);
     Freenect2 context;
-    if (context.enumerateDevices() <= 0)
+    const auto serials = enumerate(context);
+    if (stop_) { setStatus("Stopped."); return; }
+    if (serials.empty())
     {
       setStatus("No Kinect v2 found. Check power, USB 3 and the USB driver.");
       return;
     }
-    if (stop_) { setStatus("Stopped."); return; }
-    const std::string serial = context.getDefaultDeviceSerialNumber();
+    if (scan_only)
+    {
+      setStatus(std::to_string(serials.size()) + " Kinect v2 device(s) found. Select a device and Start.");
+      return;
+    }
+    if (serial.empty())
+      serial = serials.front();
+    else if (std::find(serials.begin(), serials.end(), serial) == serials.end())
+    {
+      setStatus("Selected Kinect is no longer available. Refresh and choose another device.");
+      return;
+    }
     auto *device = context.openDevice(serial, new CpuPacketPipeline());
     if (!device)
     {
@@ -165,6 +213,7 @@ private:
   std::mutex mutex_;
   std::string status_ = "Connect a Kinect v2, then select Start.";
   std::shared_ptr<const Preview> latest_;
+  std::vector<std::string> serials_;
 };
 
 struct Window
@@ -172,6 +221,10 @@ struct Window
   HWND start = nullptr;
   HWND stop = nullptr;
   HWND status = nullptr;
+  HWND device = nullptr;
+  HWND refresh = nullptr;
+  HWND save = nullptr;
+  std::vector<std::string> serials;
   SensorWorker sensor;
   std::shared_ptr<const Preview> preview;
   std::string status_text;
@@ -221,13 +274,81 @@ void panel(HDC dc, RECT rect, const char *label, const Image *image)
                 &info, DIB_RGB_COLORS, SRCCOPY);
 }
 
+std::string selectedSerial(const Window &state)
+{
+  const auto selected = SendMessageA(state.device, CB_GETCURSEL, 0, 0);
+  if (selected <= 0 || static_cast<size_t>(selected) > state.serials.size())
+    return {};
+  return state.serials[static_cast<size_t>(selected) - 1];
+}
+
+void updateDevices(Window &state, const std::vector<std::string> &serials)
+{
+  if (state.serials == serials) return;
+  const std::string previous = selectedSerial(state);
+  state.serials = serials;
+  SendMessageA(state.device, CB_RESETCONTENT, 0, 0);
+  SendMessageA(state.device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
+  int selected = 0;
+  for (size_t i = 0; i < serials.size(); ++i)
+  {
+    SendMessageA(state.device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(serials[i].c_str()));
+    if (serials[i] == previous) selected = static_cast<int>(i + 1);
+  }
+  SendMessageA(state.device, CB_SETCURSEL, selected, 0);
+}
+
+void saveSnapshot(HWND hwnd, const Window &state)
+{
+  const auto preview = state.preview; // Keep the displayed frame immutable during the dialog.
+  if (!preview) return;
+  HMENU menu = CreatePopupMenu();
+  if (!menu) return;
+  const char *labels[] = {"Color image", "Depth preview", "Infrared preview"};
+  for (unsigned i = 0; i < 3; ++i)
+    AppendMenuA(menu, MF_STRING | (preview->images[i].pixels.empty() ? MF_GRAYED : MF_ENABLED),
+                snapshot_color_id + i, labels[i]);
+  RECT anchor{};
+  GetWindowRect(state.save, &anchor);
+  const UINT selection = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY,
+                                        anchor.left, anchor.bottom, 0, hwnd, nullptr);
+  DestroyMenu(menu);
+  if (selection < snapshot_color_id || selection > snapshot_ir_id) return;
+  const size_t index = selection - snapshot_color_id;
+  const wchar_t *defaults[] = {L"kinect-color.bmp", L"kinect-depth-preview.bmp", L"kinect-infrared-preview.bmp"};
+  wchar_t path[32768]{};
+  std::wcsncpy(path, defaults[index], sizeof(path) / sizeof(path[0]) - 1);
+  OPENFILENAMEW dialog{};
+  dialog.lStructSize = sizeof(dialog);
+  dialog.hwndOwner = hwnd;
+  dialog.lpstrFilter = L"Bitmap image (*.bmp)\0*.bmp\0\0";
+  dialog.lpstrFile = path;
+  dialog.nMaxFile = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
+  dialog.lpstrDefExt = L"bmp";
+  dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetSaveFileNameW(&dialog)) return;
+  try
+  {
+    std::ofstream output(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
+    const bool written = output && writeBmp(output, preview->images[index]);
+    output.close();
+    if (!written || !output)
+      MessageBoxA(hwnd, "Could not save the image.", "Snapshot", MB_OK | MB_ICONERROR);
+  }
+  catch (...)
+  {
+    MessageBoxA(hwnd, "Could not save the image.", "Snapshot", MB_OK | MB_ICONERROR);
+  }
+}
+
 void update(HWND hwnd, Window &state)
 {
   const auto snapshot = state.sensor.snapshot();
   const bool running = state.sensor.running();
-  std::string status = snapshot.first;
-  if (running && snapshot.second)
-    status += " | " + std::to_string(snapshot.second->fps) + " FPS";
+  updateDevices(state, snapshot.serials);
+  std::string status = snapshot.status;
+  if (running && snapshot.preview && status.rfind("Kinect ", 0) == 0)
+    status += " | " + std::to_string(snapshot.preview->fps) + " FPS";
   if (status != state.status_text)
   {
     state.status_text = status;
@@ -235,12 +356,15 @@ void update(HWND hwnd, Window &state)
   }
   EnableWindow(state.start, !running && !state.closing);
   EnableWindow(state.stop, running && !state.closing);
-  if (state.preview != snapshot.second)
+  EnableWindow(state.device, !running && !state.closing);
+  EnableWindow(state.refresh, !running && !state.closing);
+  EnableWindow(state.save, snapshot.preview && !state.closing);
+  if (state.preview != snapshot.preview)
   {
-    state.preview = snapshot.second;
+    state.preview = snapshot.preview;
     RECT area{};
     GetClientRect(hwnd, &area);
-    area.top = 64;
+    area.top = preview_top;
     InvalidateRect(hwnd, &area, FALSE);
   }
   if (state.closing && !running)
@@ -264,30 +388,44 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case WM_CREATE:
     {
       const HINSTANCE instance = GetModuleHandleA(nullptr);
+      state->device = CreateWindowA("COMBOBOX", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+          12, 12, 218, 200, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(device_id)), instance, nullptr);
+      state->refresh = CreateWindowA("BUTTON", "Refresh", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          238, 12, 84, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(refresh_id)), instance, nullptr);
       state->start = CreateWindowA("BUTTON", "Start", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-          12, 12, 92, 32, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(start_id)), instance, nullptr);
+          330, 12, 84, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(start_id)), instance, nullptr);
       state->stop = CreateWindowA("BUTTON", "Stop", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-          112, 12, 92, 32, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(stop_id)), instance, nullptr);
+          422, 12, 84, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(stop_id)), instance, nullptr);
+      state->save = CreateWindowA("BUTTON", "Save snapshot", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          514, 12, 126, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(snapshot_id)), instance, nullptr);
       state->status = CreateWindowA("STATIC", "Connect a Kinect v2, then select Start.",
-          WS_CHILD | WS_VISIBLE | SS_LEFT, 218, 17, 720, 38, hwnd, nullptr, instance, nullptr);
-      if (!state->start || !state->stop || !state->status) return -1;
-      for (HWND control : {state->start, state->stop, state->status})
+          WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 49, 650, 40, hwnd, nullptr, instance, nullptr);
+      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save) return -1;
+      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status})
         SendMessageA(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+      SendMessageA(state->device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
+      SendMessageA(state->device, CB_SETCURSEL, 0, 0);
       EnableWindow(state->stop, FALSE);
+      EnableWindow(state->save, FALSE);
       if (!SetTimer(hwnd, refresh_timer, 33, nullptr)) return -1;
+      state->sensor.refresh();
+      update(hwnd, *state);
       return 0;
     }
     case WM_COMMAND:
-      if (!state->closing && LOWORD(wparam) == start_id) state->sensor.start();
-      if (LOWORD(wparam) == stop_id) state->sensor.stop();
+      if (!state->closing && LOWORD(wparam) == start_id && HIWORD(wparam) == BN_CLICKED)
+        state->sensor.start(selectedSerial(*state));
+      if (LOWORD(wparam) == stop_id && HIWORD(wparam) == BN_CLICKED) state->sensor.stop();
+      if (!state->closing && LOWORD(wparam) == refresh_id && HIWORD(wparam) == BN_CLICKED) state->sensor.refresh();
+      if (!state->closing && LOWORD(wparam) == snapshot_id && HIWORD(wparam) == BN_CLICKED) saveSnapshot(hwnd, *state);
       update(hwnd, *state);
       return 0;
     case WM_TIMER:
       if (wparam == refresh_timer) update(hwnd, *state);
       return 0;
     case WM_SIZE:
-      if (state->status) MoveWindow(state->status, 218, 17,
-          (std::max)(0, int(LOWORD(lparam)) - 230), 38, TRUE);
+      if (state->status) MoveWindow(state->status, 12, 49,
+          (std::max)(0, int(LOWORD(lparam)) - 24), 40, TRUE);
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     case WM_GETMINMAXINFO:
@@ -307,19 +445,19 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       HGDIOBJ previous = bitmap ? SelectObject(back, bitmap) : nullptr;
       HDC target = previous ? back : dc;
       HBRUSH background = CreateSolidBrush(RGB(18, 23, 32));
-      RECT canvas{0, 60, width, height};
+      RECT canvas{0, preview_top - 4, width, height};
       FillRect(target, &canvas, background);
       DeleteObject(background);
       SelectObject(target, GetStockObject(DEFAULT_GUI_FONT));
       const LONG split = static_cast<LONG>(width * 0.58);
-      const LONG middle = 60 + (height - 60) / 2;
+      const LONG middle = preview_top + (height - preview_top) / 2;
       const auto *p = state->preview.get();
-      panel(target, RECT{10, 64, split - 5, height - 10}, "Color | 1920 x 1080", p ? &p->images[0] : nullptr);
-      panel(target, RECT{split + 5, 64, width - 10, middle - 5}, "Depth | 512 x 424 | 0.5-4.5 m", p ? &p->images[1] : nullptr);
+      panel(target, RECT{10, preview_top, split - 5, height - 10}, "Color | 1920 x 1080", p ? &p->images[0] : nullptr);
+      panel(target, RECT{split + 5, preview_top, width - 10, middle - 5}, "Depth | 512 x 424 | 0.5-4.5 m", p ? &p->images[1] : nullptr);
       panel(target, RECT{split + 5, middle + 5, width - 10, height - 10}, "Infrared | 512 x 424", p ? &p->images[2] : nullptr);
       if (previous)
       {
-        BitBlt(dc, 0, 60, width, (std::max)(0, height - 60), back, 0, 60, SRCCOPY);
+        BitBlt(dc, 0, preview_top - 4, width, (std::max)(0, height - preview_top + 4), back, 0, preview_top - 4, SRCCOPY);
         SelectObject(back, previous);
       }
       if (bitmap) DeleteObject(bitmap);

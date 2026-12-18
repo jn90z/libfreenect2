@@ -435,6 +435,16 @@ CONFIGURE_FILE(freenect2Version.cmake.in "${PROJECT_BINARY_DIR}/freenect2ConfigV
 CONFIGURE_FILE(freenect2.pc.in "${PROJECT_BINARY_DIR}/freenect2.pc" @ONLY)
 
 INSTALL(TARGETS freenect2 DESTINATION lib RUNTIME DESTINATION bin)
+
+# Package app-local MSVC redistributable libraries alongside the Windows apps.
+# The system USB driver and OS-provided Universal CRT remain platform prerequisites.
+if(MSVC)
+  option(INSTALL_MSVC_RUNTIME "Install app-local MSVC redistributable DLLs" ON)
+  if(INSTALL_MSVC_RUNTIME)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION bin)
+    include(InstallRequiredSystemLibraries)
+  endif()
+endif()
 INSTALL(DIRECTORY "${MY_DIR}/include/${PROJECT_NAME}" DESTINATION include PATTERN "*.in" EXCLUDE)
 INSTALL(DIRECTORY "${PROJECT_BINARY_DIR}/${PROJECT_NAME}" DESTINATION include)
 INSTALL(FILES "${PROJECT_BINARY_DIR}/freenect2Config.cmake" DESTINATION lib/cmake/freenect2/)

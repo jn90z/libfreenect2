@@ -85,9 +85,9 @@ TARGET_LINK_LIBRARIES(Protonect
 
 IF(WIN32)
   find_package(Threads REQUIRED)
-  add_executable(KinectV2Viewer WIN32 KinectV2Viewer.cpp frame_view.h)
+  add_executable(KinectV2Viewer WIN32 KinectV2Viewer.cpp frame_view.h snapshot_bmp.h)
   target_compile_features(KinectV2Viewer PRIVATE cxx_std_17)
-  target_link_libraries(KinectV2Viewer PRIVATE ${freenect2_LIBRARIES} Threads::Threads user32 gdi32)
+  target_link_libraries(KinectV2Viewer PRIVATE ${freenect2_LIBRARIES} Threads::Threads user32 gdi32 comdlg32)
   INSTALL(TARGETS Protonect KinectV2Viewer DESTINATION bin)
   LIST(REMOVE_DUPLICATES Protonect_DLLS)
   FOREACH(FILEI ${Protonect_DLLS})

@@ -1,4 +1,6 @@
 #include "frame_view.h"
+#include "snapshot_bmp.h"
+#include <sstream>
 #include <limits>
 #include <iostream>
 
@@ -34,6 +36,25 @@ int main()
   Frame wrong(1, 1, 4);
   wrong.format = Frame::Float;
   if (convertFrame(wrong, Frame::Depth, image)) return 6;
-  std::cout << "Portable viewer pixel conversions passed\n";
+  Image sample;
+  sample.width = 2;
+  sample.height = 2;
+  sample.pixels = {0x112233u, 0x445566u, 0x778899u, 0xaabbccu};
+  std::ostringstream bitmap(std::ios::binary | std::ios::out);
+  if (!writeBmp(bitmap, sample)) return 7;
+  const auto encoded = bitmap.str();
+  if (encoded.size() != 70 || encoded[0] != 'B' || encoded[1] != 'M' ||
+      static_cast<unsigned char>(encoded[10]) != 54 ||
+      static_cast<unsigned char>(encoded[22]) != 0xfe ||
+      static_cast<unsigned char>(encoded[23]) != 0xff ||
+      static_cast<unsigned char>(encoded[28]) != 32 ||
+      static_cast<unsigned char>(encoded[54]) != 0x33 ||
+      static_cast<unsigned char>(encoded[55]) != 0x22 ||
+      static_cast<unsigned char>(encoded[56]) != 0x11 ||
+      static_cast<unsigned char>(encoded[66]) != 0xcc) return 8;
+  sample.pixels.pop_back();
+  std::ostringstream invalid;
+  if (writeBmp(invalid, sample) || !invalid.str().empty()) return 9;
+  std::cout << "Portable viewer pixel conversions and snapshot encoding passed\n";
   return 0;
 }

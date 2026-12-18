@@ -1,0 +1,20 @@
+# Kinect v2 portable preview (Windows x64)
+
+## Run
+
+1. Extract the entire ZIP to a writable folder. Keep the executable and DLLs together.
+2. Connect a powered Kinect v2 directly to a compatible USB 3 port.
+3. Make sure its USB driver is configured for libfreenect2 (see the repository's Windows driver setup instructions).
+4. Open `KinectV2Viewer.exe`. Select a detected serial number or **First available**, then select **Start**.
+5. Use **Refresh** when idle to discover newly connected sensors. Use **Stop** before unplugging when possible.
+6. Select **Save snapshot** to export the color image, depth preview or infrared preview as BMP. Depth and IR snapshots contain display intensities, not calibrated raw measurements.
+
+The viewer uses CPU decoding. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
+
+## Portability
+
+No application installer is required. Library dependencies and the app-local Microsoft Visual C++ redistributable DLLs are provided alongside the executables. Microsoft runtime components are separately licensed under Microsoft's redistributable terms. The package does not install or alter USB drivers. USB driver setup may require administrator privileges. Windows provides the Universal CRT on supported modern systems.
+
+This is a development preview: CI verifies compilation, hardware-independent tests and executable loading, but physical Kinect v2 and clean-system testing remain pending.
+
+Source, driver documentation and issue reporting: https://github.com/jn90z/libfreenect2/tree/modernization/portable-kinect-v2
