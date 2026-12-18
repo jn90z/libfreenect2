@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <windowsx.h>
 #include <commdlg.h>
 #include <libfreenect2/libfreenect2.hpp>
 #include <libfreenect2/frame_listener_impl.h>
@@ -43,6 +44,8 @@ constexpr UINT snapshot_raw_depth_id = 205;
 constexpr UINT snapshot_undistorted_id = 206;
 constexpr UINT snapshot_cloud_id = 207;
 constexpr int backend_id = 105;
+constexpr int cloud_id = 106;
+constexpr int reset_view_id = 107;
 constexpr int preview_top = 132;
 constexpr UINT_PTR refresh_timer = 1;
 
@@ -51,6 +54,7 @@ struct Preview
   std::array<Image, 4> images;
   std::vector<float> raw_depth;
   std::vector<float> undistorted_depth;
+  std::vector<CloudPoint> cloud;
   Freenect2Device::IrCameraParams ir{};
   Freenect2Device::ColorCameraParams color{};
   unsigned fps = 0;
@@ -238,6 +242,9 @@ private:
           copyDepth(undistorted, preview->undistorted_depth);
           preview->ir = ir_params;
           preview->color = color_params;
+          // One sample in each 2x2 block for the interactive preview. Export
+          // still uses the full resolution of the retained depth snapshot.
+          preview->cloud = sampleCloud(registration, undistorted, preview->images[3], 2);
         }
       }
       last_frame = Clock::now();
@@ -282,6 +289,12 @@ struct Window
   HWND save = nullptr;
   HWND backend = nullptr;
   HWND backend_label = nullptr;
+  HWND cloud_toggle = nullptr;
+  HWND reset_view = nullptr;
+  bool cloud_mode = false;
+  bool dragging = false;
+  POINT drag_last{};
+  OrbitCamera orbit;
   std::vector<std::string> backends;
   std::vector<std::string> serials;
   SensorWorker sensor;
@@ -446,6 +459,8 @@ void update(HWND hwnd, Window &state)
   EnableWindow(state.backend, !running && !state.closing);
   EnableWindow(state.refresh, !running && !state.closing);
   EnableWindow(state.save, snapshot.preview && !state.closing);
+  EnableWindow(state.cloud_toggle, !state.closing);
+  EnableWindow(state.reset_view, state.cloud_mode && !state.closing);
   if (state.preview != snapshot.preview)
   {
     state.preview = snapshot.preview;
@@ -489,10 +504,14 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
           12, 50, 100, 23, hwnd, nullptr, instance, nullptr);
       state->backend = CreateWindowA("COMBOBOX", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
           118, 46, 200, 180, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(backend_id)), instance, nullptr);
+      state->cloud_toggle = CreateWindowA("BUTTON", "3D view", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          330, 46, 100, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(cloud_id)), instance, nullptr);
+      state->reset_view = CreateWindowA("BUTTON", "Reset view", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          438, 46, 100, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(reset_view_id)), instance, nullptr);
       state->status = CreateWindowA("STATIC", "Connect a Kinect v2, then select Start.",
           WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 79, 650, 48, hwnd, nullptr, instance, nullptr);
-      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label) return -1;
-      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label})
+      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view) return -1;
+      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view})
         SendMessageA(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
       SendMessageA(state->device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
       SendMessageA(state->device, CB_SETCURSEL, 0, 0);
@@ -512,12 +531,65 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     }
     case WM_COMMAND:
       if (!state->closing && LOWORD(wparam) == start_id && HIWORD(wparam) == BN_CLICKED)
+      {
+        state->orbit.reset();
         state->sensor.start(selectedSerial(*state), selectedBackend(*state));
+      }
       if (LOWORD(wparam) == stop_id && HIWORD(wparam) == BN_CLICKED) state->sensor.stop();
       if (!state->closing && LOWORD(wparam) == refresh_id && HIWORD(wparam) == BN_CLICKED) state->sensor.refresh();
       if (!state->closing && LOWORD(wparam) == snapshot_id && HIWORD(wparam) == BN_CLICKED) saveSnapshot(hwnd, *state);
+      if (!state->closing && LOWORD(wparam) == cloud_id && HIWORD(wparam) == BN_CLICKED)
+      {
+        state->cloud_mode = !state->cloud_mode;
+        state->dragging = false;
+        if (GetCapture() == hwnd) ReleaseCapture();
+        SetWindowTextA(state->cloud_toggle, state->cloud_mode ? "Camera views" : "3D view");
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      if (!state->closing && LOWORD(wparam) == reset_view_id && HIWORD(wparam) == BN_CLICKED)
+      {
+        state->orbit.reset();
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
       update(hwnd, *state);
       return 0;
+    case WM_LBUTTONDOWN:
+      if (state->cloud_mode && GET_Y_LPARAM(lparam) >= preview_top)
+      {
+        state->dragging = true;
+        state->drag_last = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        SetCapture(hwnd);
+      }
+      return 0;
+    case WM_MOUSEMOVE:
+      if (state->dragging && state->cloud_mode && GetCapture() == hwnd)
+      {
+        const POINT next{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        state->orbit.rotate(next.x - state->drag_last.x, next.y - state->drag_last.y);
+        state->drag_last = next;
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return 0;
+    case WM_LBUTTONUP:
+      state->dragging = false;
+      if (GetCapture() == hwnd) ReleaseCapture();
+      return 0;
+    case WM_CAPTURECHANGED:
+      state->dragging = false;
+      return 0;
+    case WM_MOUSEWHEEL:
+      if (state->cloud_mode)
+      {
+        POINT cursor{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(hwnd, &cursor);
+        if (cursor.y >= preview_top)
+        {
+          state->orbit.zoomBy(double(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA);
+          InvalidateRect(hwnd, nullptr, FALSE);
+          return 0;
+        }
+      }
+      return DefWindowProcA(hwnd, message, wparam, lparam);
     case WM_TIMER:
       if (wparam == refresh_timer) update(hwnd, *state);
       return 0;
@@ -550,10 +622,26 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       const LONG split = width / 2;
       const LONG middle = preview_top + (height - preview_top) / 2;
       const auto *p = state->preview.get();
-      panel(target, RECT{10, preview_top, split - 5, middle - 5}, "Color | 1920 x 1080", p ? &p->images[0] : nullptr);
-      panel(target, RECT{10, middle + 5, split - 5, height - 10}, "Registered color | 512 x 424", p ? &p->images[3] : nullptr);
-      panel(target, RECT{split + 5, preview_top, width - 10, middle - 5}, "Depth | 512 x 424 | 0.5-4.5 m", p ? &p->images[1] : nullptr);
-      panel(target, RECT{split + 5, middle + 5, width - 10, height - 10}, "Infrared | 512 x 424", p ? &p->images[2] : nullptr);
+      if (state->cloud_mode)
+      {
+        Image rendered;
+        try
+        {
+          if (p && (state->orbit.fitted || fitCloud(p->cloud, state->orbit)))
+            renderCloud(p->cloud, state->orbit, rendered);
+        }
+        catch (...) { rendered = Image{}; }
+        const std::string title = "3D point cloud | Drag to rotate | Wheel to zoom | " +
+            std::to_string(p ? p->cloud.size() : 0) + " sampled points";
+        panel(target, RECT{10, preview_top, width - 10, height - 10}, title.c_str(), &rendered);
+      }
+      else
+      {
+        panel(target, RECT{10, preview_top, split - 5, middle - 5}, "Color | 1920 x 1080", p ? &p->images[0] : nullptr);
+        panel(target, RECT{10, middle + 5, split - 5, height - 10}, "Registered color | 512 x 424", p ? &p->images[3] : nullptr);
+        panel(target, RECT{split + 5, preview_top, width - 10, middle - 5}, "Depth | 512 x 424 | 0.5-4.5 m", p ? &p->images[1] : nullptr);
+        panel(target, RECT{split + 5, middle + 5, width - 10, height - 10}, "Infrared | 512 x 424", p ? &p->images[2] : nullptr);
+      }
       if (previous)
       {
         BitBlt(dc, 0, preview_top - 4, width, (std::max)(0, height - preview_top + 4), back, 0, preview_top - 4, SRCCOPY);

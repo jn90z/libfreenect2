@@ -11,6 +11,8 @@ Maintainer: Joseph Niksa ([@jn90z](https://github.com/jn90z)).
 5. Use **Refresh** when idle to discover newly connected sensors. Use **Stop** before unplugging when possible.
 6. Select **Save snapshot** to export the color image, depth preview, infrared preview or registered color as BMP. Depth and IR BMP snapshots contain display intensities. The same menu exports decoded depth and factory-undistorted depth as lossless 32-bit float PFM files (millimeters, little-endian, bottom row first) or a colored binary PLY point cloud (XYZ in meters with RGB; +X right, +Y down, +Z forward in the depth-camera frame). PLY contains finite valid depth points, including black points when no color was registered; it is a single frame, not a fused mesh. Open PLY in a compatible 3D viewer such as CloudCompare or MeshLab.
 
+7. Click **3D view** to switch from the four camera panels to a live colored point cloud. Drag to orbit, scroll to zoom, and click **Reset view** to fit the scene again. The preview samples every second row and column in the 0.5–4.5 m display range; PLY exports retain full-resolution valid points. Click **Camera views** to return.
+
 The viewer offers CPU and any compiled OpenCL/CUDA depth backends. A selected backend must initialize successfully; if not, select CPU. OpenGL remains a Protonect-only option for now. Run `Protonect.exe --list-pipelines` to list compiled backends (not runtime GPU availability); `dump` is library-only and is not a viewer selection. See `licenses/CREDITS.md` for provenance. `Protonect.exe` is included for advanced pipeline options and troubleshooting.
 
 ## Portability

@@ -85,7 +85,7 @@ TARGET_LINK_LIBRARIES(Protonect
 
 IF(WIN32)
   find_package(Threads REQUIRED)
-  add_executable(KinectV2Viewer WIN32 KinectV2Viewer.cpp frame_view.h snapshot_bmp.h data_export.h)
+  add_executable(KinectV2Viewer WIN32 KinectV2Viewer.cpp frame_view.h snapshot_bmp.h data_export.h point_cloud.h)
   target_compile_features(KinectV2Viewer PRIVATE cxx_std_17)
   target_link_libraries(KinectV2Viewer PRIVATE ${freenect2_LIBRARIES} Threads::Threads user32 gdi32 comdlg32)
   INSTALL(TARGETS Protonect KinectV2Viewer DESTINATION bin)

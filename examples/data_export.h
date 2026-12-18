@@ -1,16 +1,12 @@
 #pragma once
 // Snapshot exporters operate on owned data, never on a live listener buffer.
-#include "frame_view.h"
-#include <libfreenect2/registration.h>
+#include "point_cloud.h"
 #include <limits>
 #include <ostream>
 #include <string>
 
 namespace kinect_viewer
 {
-constexpr int depth_width = 512;
-constexpr int depth_height = 424;
-constexpr size_t depth_pixels = size_t(depth_width) * depth_height;
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
               "PFM and PLY require IEEE-754 binary32");
 
@@ -67,20 +63,7 @@ inline bool writePointCloudPly(std::ostream &out,
   Registration registration(ir, color);
   Frame frame(depth_width, depth_height, 4, nullptr, Frame::Float);
   std::memcpy(frame.data, undistorted.data(), depth_pixels * sizeof(float));
-  struct Point { float x, y, z; uint32_t rgb; };
-  std::vector<Point> points;
-  points.reserve(depth_pixels);
-  for (int row = 0; row < depth_height; ++row)
-    for (int col = 0; col < depth_width; ++col)
-    {
-      Point point{};
-      registration.getPointXYZ(&frame, row, col, point.x, point.y, point.z);
-      if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
-          !std::isfinite(point.z) || point.z <= 0)
-        continue;
-      point.rgb = registered.pixels[size_t(row) * depth_width + col];
-      points.push_back(point);
-    }
+  const auto points = sampleCloud(registration, frame, registered);
   out << "ply\nformat binary_little_endian 1.0\n"
          "comment units meters; Kinect depth camera coordinates\n"
          "element vertex " << std::to_string(points.size()) <<

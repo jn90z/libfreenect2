@@ -27,6 +27,7 @@ See the [portable application guide](PORTABLE.md) included in each ZIP.
 - Live RGB (1920 × 1080), depth (512 × 424), infrared (512 × 424), and factory-registered color.
 - CPU depth processing; selectable OpenCL/CUDA backends when compiled and initialized successfully.
 - Firmware information, frame-set rate and rejected/missing frame counts.
+- Interactive colored 3D view: click **3D view**, drag to orbit, scroll to zoom, and use **Reset view** to refit. Preview samples every second depth row and column in the 0.5–4.5 m display range; PLY export remains full-resolution.
 - Snapshot export:
 
 | Format | Content |
@@ -49,7 +50,8 @@ PFM preserves invalid sample values and is little-endian, bottom row first. PLY 
 | OpenGL | Optional Protonect backend; requires compatible GPU/context |
 | OpenCL / CUDA | Optional code paths; not included in standard CI ZIP |
 | Metal, body tracking, firmware updates | Not implemented in this branch |
-| Interactive 3D viewer, recording/replay | Planned |
+| Interactive 3D viewer | Implemented (software rendering); hardware validation pending |
+| Recording/replay | Planned |
 
 ## Package contents and size
 

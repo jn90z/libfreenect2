@@ -124,6 +124,27 @@ int main()
   intrinsics.fx = 0;
   if (writePointCloudPly(malformed, copied, rgb, intrinsics, color_params) ||
       !malformed.str().empty()) return 19;
-  std::cout << "Portable viewer conversions, BMP, lossless depth PFM and metric PLY passed\n";
+  // Shared geometry decimation must skip invalid samples and keep RGB.
+  // Render synthetic points directly to verify depth ordering and safe clipping.
+  OrbitCamera camera;
+  const std::vector<CloudPoint> cloud{{0,0,1,0xff0000}, {0,0,2,0x0000ff},
+      {std::numeric_limits<float>::infinity(),0,1,0xffffff}};
+  if (!fitCloud(cloud, camera)) return 20;
+  Image view;
+  if (!renderCloud(cloud, camera, view, 64, 64) || view.pixels[32*64+32] != 0xff0000) return 21;
+  camera.rotate(100, 100);
+  camera.zoomBy(1000);
+  if (!renderCloud(cloud, camera, view, 64, 64) || camera.zoom != 4.0) return 22;
+  camera.reset();
+  if (camera.fitted || renderCloud(cloud, camera, view, 64, 64) || fitCloud({}, camera)) return 23;
+  if (!fitCloud(cloud, camera) || renderCloud(cloud, camera, view, 1025, 64)) return 24;
+  intrinsics.fx = intrinsics.fy = 100.0f;
+  intrinsics.cx = intrinsics.cy = 0.5f;
+  libfreenect2::Registration sampling(intrinsics, color_params);
+  raw.status = 0;
+  const auto sampled = sampleCloud(sampling, raw, rgb, 2);
+  if (sampled.size() != 1 || sampled[0].z != 1.0f || sampled[0].rgb != 0x112233u ||
+      !sampleCloud(sampling, raw, rgb, 0).empty()) return 25;
+  std::cout << "Portable viewer conversions, exports and 3D projection passed\n";
   return 0;
 }
