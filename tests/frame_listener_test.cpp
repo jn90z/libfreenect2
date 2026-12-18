@@ -6,6 +6,134 @@
 #include <cstdint>
 #include <thread>
 #include <stdexcept>
+#include <atomic>
+#include <chrono>
+
+
+namespace
+{
+using namespace libfreenect2;
+
+// Model the real pipeline: RGB arrives independently, while IR/depth come
+// from the same decoder. Validate both ownership and immutable delivered data
+// with the producer threads running concurrently with a slow consumer.
+struct StressCounters
+{
+  std::atomic<unsigned> live{0}, peak{0}, created{0}, destroyed{0};
+};
+
+struct StressFrame : Frame
+{
+  StressCounters &counters;
+  StressFrame(StressCounters &c, uint32_t seq) : Frame(2, 2, 4), counters(c)
+  {
+    sequence = seq;
+    timestamp = seq * 17u;
+    for (size_t i = 0; i < 16; ++i)
+      data[i] = static_cast<unsigned char>((seq + i) & 0xffu);
+    ++counters.created;
+    const unsigned live = ++counters.live;
+    unsigned peak = counters.peak.load();
+    while (peak < live && !counters.peak.compare_exchange_weak(peak, live)) {}
+  }
+  ~StressFrame() override
+  {
+    ++counters.destroyed;
+    --counters.live;
+  }
+};
+
+bool checkFrame(const Frame &frame)
+{
+  if (frame.timestamp != frame.sequence * 17u) return false;
+  for (size_t i = 0; i < 16; ++i)
+    if (frame.data[i] != static_cast<unsigned char>((frame.sequence + i) & 0xffu))
+      return false;
+  return true;
+}
+
+bool stressListener()
+{
+  StressCounters counters;
+  std::atomic<unsigned> remaining{2};
+  std::atomic<bool> start{false};
+  bool valid = true;
+  unsigned received = 0;
+  uint32_t lastDepth = 0;
+  {
+    SyncMultiFrameListener listener(Frame::Color | Frame::Ir | Frame::Depth,
+        SyncMultiFrameListener::Buffering::OnePendingSet);
+    const auto send = [&](Frame::Type type, uint32_t seq) {
+      auto frame = std::make_unique<StressFrame>(counters, seq);
+      if (listener.onNewFrame(type, frame.get())) frame.release();
+    };
+    // Seed one complete set so even a scheduler that lets both producers
+    // finish before the consumer runs cannot make the assertions vacuous.
+    send(Frame::Color, 1);
+    send(Frame::Ir, 1);
+    send(Frame::Depth, 1);
+    FrameMap frames;
+    if (!listener.waitForNewFrame(frames, 100)) return false;
+    std::thread rgb([&] {
+      while (!start.load()) std::this_thread::yield();
+      for (uint32_t seq = 2; seq <= 4000; ++seq) {
+        send(Frame::Color, seq);
+        if (seq % 7 == 0) std::this_thread::yield();
+      }
+      --remaining;
+    });
+    std::thread depth([&] {
+      while (!start.load()) std::this_thread::yield();
+      for (uint32_t seq = 2; seq <= 4000; ++seq) {
+        send(Frame::Ir, seq);
+        if (seq % 5 == 0) std::this_thread::yield();
+        send(Frame::Depth, seq);
+        if (seq % 11 == 0) std::this_thread::yield();
+      }
+      --remaining;
+    });
+    start = true;
+    // Hold the seed set while both independent callbacks run.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    do {
+      if (!frames.empty()) {
+        ++received;
+        if (frames.size() != 3) valid = false;
+        else {
+          const auto &ir = *frames.at(Frame::Ir);
+          const auto &d = *frames.at(Frame::Depth);
+          const auto &color = *frames.at(Frame::Color);
+          const uint32_t depthSequence = d.sequence;
+          valid = valid && ir.sequence == depthSequence &&
+              ir.timestamp == d.timestamp && depthSequence > lastDepth &&
+              checkFrame(ir) && checkFrame(d) && checkFrame(color);
+          // Allow new arrivals while this set is still owned by the consumer.
+          std::this_thread::yield();
+          valid = valid && d.sequence == depthSequence &&
+              checkFrame(ir) && checkFrame(d) && checkFrame(color);
+          lastDepth = depthSequence;
+        }
+        listener.release(frames);
+      }
+      if (remaining.load() == 0 && !listener.hasNewFrame()) break;
+      listener.waitForNewFrame(frames, 5);
+    } while (true);
+    rgb.join();
+    depth.join();
+  }
+  // Three delivered + three pending + one incoming frame per producer.
+  // No leaks after listener teardown (including incomplete pending frames).
+  const bool bounded = counters.peak <= 8;
+  const bool released = counters.live == 0 && counters.created == counters.destroyed;
+  if (!valid || !bounded || !released || received < 2) {
+    std::cerr << "Concurrent listener failure: sets=" << received
+              << " peak=" << counters.peak << " created=" << counters.created
+              << " destroyed=" << counters.destroyed << '\n';
+    return false;
+  }
+  return true;
+}
+} // namespace
 
 int main()
 {
@@ -103,6 +231,8 @@ int main()
     if (destroyed != 1) return 23;
   }
   if (destroyed != 2) return 24;
-  std::cout << "Frame listener regression passed (legacy and bounded pending modes)\n";
+  for (unsigned run = 0; run < 3; ++run)
+    if (!stressListener()) return 25;
+  std::cout << "Frame listener regression passed (legacy, bounded pending and concurrent stress)\n";
   return 0;
 }

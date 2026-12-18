@@ -82,13 +82,15 @@ jobs:
             architecture = 'x64'
             files = $files
           } | ConvertTo-Json -Depth 5 | Set-Content portable/PACKAGE-MANIFEST.json -Encoding utf8
-          Write-Host "Portable payload bytes (before manifest): $(($files | Measure-Object -Property bytes -Sum).Sum)"
+          [long]$payloadBytes = 0
+          foreach ($file in $files) { $payloadBytes += $file.bytes }
+          Write-Host "Portable payload bytes (before manifest): $payloadBytes"
           Compress-Archive -Path portable/* -DestinationPath KinectV2-preview-x64.zip
       - name: Verify extracted ZIP and smoke-test
         shell: pwsh
         run: |
-          Expand-Archive -LiteralPath KinectV2-preview-x64.zip -DestinationPath verified-portable
-          $root = (Resolve-Path verified-portable).Path
+          Expand-Archive -LiteralPath KinectV2-preview-x64.zip -DestinationPath "verified portable"
+          $root = (Resolve-Path "verified portable").Path
           $verify = "$root/Verify-Portable.ps1"
           & $verify -PackageRoot $root
           # Exercise failure paths against the actual extracted archive.

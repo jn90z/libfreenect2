@@ -8,6 +8,8 @@ hardware or clean-PC test as passed without evidence from that configuration.
 
 - [ ] Windows x64 Release build and all CTest cases pass.
 - [ ] Linux Release build and all CTest cases pass (including software OpenGL).
+- [ ] Concurrent RGB and IR/depth producer stress test passes; delivered frames
+  remain stable, matched IR/depth stay paired, and frame lifetime counts balance.
 - [ ] Windows ZIP extracts, inventory/hashes match, required DLLs and notices are
   present, and verifier rejects modified, extra and missing files.
 - [ ] Protonect pipeline enumeration/help and KinectV2Viewer self-test succeed
