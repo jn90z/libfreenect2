@@ -6,6 +6,7 @@
 #include "playback.h"
 #include "stream_health.h"
 #include "capture_settings.h"
+#include "viewer_preferences.h"
 #include <sstream>
 #include <limits>
 #include <iostream>
@@ -433,6 +434,56 @@ int main()
   if (cursor.next() != 0u || !cursor.publish(0, cursor.generation)) return 79;
   cursor.seek(9999);
   if (cursor.next() != 2u) return 80;
-  std::cout << "Portable viewer conversions, exports, projection, measurements, recording, health, settings, compression and playback passed\n";
+  // Local preferences have no path-dependent fields and round-trip exactly.
+  ViewerPreferences pref;
+  pref.backend = "cl";
+  pref.serial = "TEST=123456";
+  pref.reconnect = false;
+  pref.capture.exposure = 12;
+  pref.capture.depth = 3;
+  pref.capture.bilateral = false;
+  pref.capture.edge_aware = true;
+  std::ostringstream preference_text;
+  if (!writePreferences(preference_text, pref)) return 81;
+  const std::string valid_pref = preference_text.str();
+  ViewerPreferences parsed;
+  std::istringstream preference_input(valid_pref);
+  if (!readPreferences(preference_input, parsed) ||
+      parsed.backend != pref.backend || parsed.serial != pref.serial ||
+      parsed.reconnect != pref.reconnect || parsed.capture.exposure != pref.capture.exposure ||
+      parsed.capture.depth != pref.capture.depth || parsed.capture.bilateral != pref.capture.bilateral ||
+      parsed.capture.edge_aware != pref.capture.edge_aware) return 82;
+  std::string windows_pref;
+  for (char c : valid_pref) { if (c == '\n') windows_pref += '\r'; windows_pref += c; }
+  std::istringstream windows_input(windows_pref);
+  if (!readPreferences(windows_input, parsed)) return 83;
+  // Invalid, duplicated, unknown, truncated or oversized fields must not
+  // partially change the destination object.
+  const auto reject = [&](std::string input) {
+    ViewerPreferences unchanged = pref;
+    std::istringstream malformed(input);
+    if (readPreferences(malformed, unchanged)) return false;
+    std::ostringstream check;
+    return writePreferences(check, unchanged) && check.str() == valid_pref;
+  };
+  if (!reject(valid_pref + "backend=cpu\n") ||
+      !reject(valid_pref + "unknown=1\n") ||
+      !reject(valid_pref.substr(0, valid_pref.find("edge_aware"))) ||
+      !reject(std::string(preference_file_limit+1, 'x'))) return 84;
+  const auto replaced = [&](const char *from, const char *to) {
+    auto result = valid_pref;
+    result.replace(result.find(from), std::strlen(from), to);
+    return result;
+  };
+  if (!reject(replaced("SETTINGS=1","SETTINGS=2")) ||
+      !reject(replaced("exposure=12","exposure=99")) ||
+      !reject(replaced("depth=3","depth=-1")) ||
+      !reject(replaced("reconnect=0","reconnect=true")) ||
+      !reject(replaced("backend=cl","backend=gl")) ||
+      !reject(replaced("depth=3","depth=184467440737095516160"))) return 85;
+  pref.serial = "invalid\nserial";
+  std::ostringstream invalid_pref;
+  if (writePreferences(invalid_pref, pref) || !invalid_pref.str().empty()) return 86;
+  std::cout << "Portable viewer conversions, exports, projection, measurements, recording, health, settings, compression, playback and preferences passed\n";
   return 0;
 }

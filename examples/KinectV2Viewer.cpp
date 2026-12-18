@@ -18,6 +18,7 @@
 #include "playback.h"
 #include "stream_health.h"
 #include "capture_settings.h"
+#include "viewer_preferences.h"
 #include <sstream>
 #include <iomanip>
 #include <array>
@@ -519,7 +520,12 @@ struct Window
   HWND next = nullptr;
   HWND timeline = nullptr;
   size_t timeline_count = 0;
-  CaptureSettings capture_settings;
+  ViewerPreferences preferences;
+  std::filesystem::path preference_path;
+  std::string preference_notice;
+  bool preference_write_blocked = false;
+  bool device_list_initialized = false;
+  std::vector<std::string> detected_serials;
   std::shared_ptr<const Preview> measurement_preview;
   std::unique_ptr<MeasurementSession> measurement;
   bool invalid_point = false;
@@ -534,6 +540,60 @@ struct Window
   std::string status_text;
   bool closing = false;
 };
+
+// Do not depend on the launch directory or registry: settings travel with the
+// extracted application. The previous file survives an interrupted write.
+void loadViewerPreferences(Window &state)
+{
+  wchar_t module[32768]{};
+  constexpr DWORD capacity = static_cast<DWORD>(sizeof(module)/sizeof(module[0]));
+  const DWORD length = GetModuleFileNameW(nullptr, module, capacity);
+  if (!length || length >= capacity)
+  {
+    state.preference_notice = "Settings unavailable: executable path could not be resolved.";
+    state.preference_write_blocked = true;
+    return;
+  }
+  try
+  {
+    state.preference_path = std::filesystem::path(module).parent_path() / L"KinectV2Viewer.settings";
+    const DWORD attrs = GetFileAttributesW(state.preference_path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES)
+    {
+      const DWORD error = GetLastError();
+      if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return;
+    }
+    std::ifstream input(state.preference_path, std::ios::binary);
+    if (input && readPreferences(input, state.preferences)) return;
+  }
+  catch (...) {}
+  state.preference_notice = "Settings unreadable or unsupported; using defaults. Reset saved preferences to replace.";
+  state.preference_write_blocked = true;
+}
+
+bool saveViewerPreferences(Window &state)
+{
+  if (state.preference_write_blocked || state.preference_path.empty()) return false;
+  std::filesystem::path temporary;
+  try
+  {
+    temporary = state.preference_path;
+    temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    const bool written = out && writePreferences(out, state.preferences);
+    out.close();
+    if (written && out && MoveFileExW(temporary.c_str(), state.preference_path.c_str(),
+                                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+      state.preference_notice.clear();
+      return true;
+    }
+  }
+  catch (...) {}
+  if (!temporary.empty()) DeleteFileW(temporary.c_str());
+  state.preference_notice = "Settings not saved: folder is not writable or file is unavailable.";
+  return false;
+}
 
 void text(HDC dc, RECT rectangle, const char *label, COLORREF color, UINT flags)
 {
@@ -693,10 +753,11 @@ std::string selectedBackend(const Window &state)
       ? state.backends[static_cast<size_t>(selected)] : "cpu";
 }
 
-void updateDevices(Window &state, const std::vector<std::string> &serials)
+void updateDevices(Window &state, const std::vector<std::string> &serials, bool force = false)
 {
-  if (state.serials == serials) return;
-  const std::string previous = selectedSerial(state);
+  if (!force && state.device_list_initialized && state.detected_serials == serials) return;
+  state.detected_serials = serials;
+  state.device_list_initialized = true;
   state.serials = serials;
   SendMessageA(state.device, CB_RESETCONTENT, 0, 0);
   SendMessageA(state.device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
@@ -704,9 +765,31 @@ void updateDevices(Window &state, const std::vector<std::string> &serials)
   for (size_t i = 0; i < serials.size(); ++i)
   {
     SendMessageA(state.device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(serials[i].c_str()));
-    if (serials[i] == previous) selected = static_cast<int>(i + 1);
+    if (serials[i] == state.preferences.serial) selected = static_cast<int>(i + 1);
+  }
+  // Never silently substitute another sensor if the preferred one is absent.
+  if (!selected && !state.preferences.serial.empty())
+  {
+    const std::string label = state.preferences.serial + " (not detected)";
+    state.serials.push_back(state.preferences.serial);
+    selected = static_cast<int>(state.serials.size());
+    SendMessageA(state.device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
   }
   SendMessageA(state.device, CB_SETCURSEL, selected, 0);
+}
+
+void selectPreferredBackend(Window &state)
+{
+  auto found = std::find(state.backends.begin(), state.backends.end(), state.preferences.backend);
+  if (found == state.backends.end())
+  {
+    state.preferences.backend = "cpu";
+    found = std::find(state.backends.begin(), state.backends.end(), "cpu");
+    if (state.preference_notice.empty())
+      state.preference_notice = "Saved backend unavailable in this build; CPU selected.";
+  }
+  SendMessageA(state.backend, CB_SETCURSEL,
+      found == state.backends.end() ? 0 : static_cast<int>(found-state.backends.begin()), 0);
 }
 
 void saveSnapshot(HWND hwnd, const Window &state)
@@ -793,7 +876,7 @@ void openRecording(HWND hwnd, Window &state, bool save)
   else if (!GetOpenFileNameW(&dialog)) return;
   leaveMeasurement(state);
   state.orbit.reset();
-  if (save) state.sensor.record(selectedSerial(state), selectedBackend(state), path, state.capture_settings);
+  if (save) state.sensor.record(selectedSerial(state), selectedBackend(state), path, state.preferences.capture);
   else state.sensor.replay(path);
 }
 
@@ -802,7 +885,7 @@ void showCaptureSettings(HWND hwnd, Window &state)
   if (state.sensor.running()) return;
   constexpr UINT exposure_base = 300;
   constexpr UINT depth_base = 330;
-  constexpr UINT bilateral_id = 360, edge_id = 361, reset_id = 362;
+  constexpr UINT bilateral_id = 360, edge_id = 361, reset_id = 362, reset_all_id = 363;
   HMENU menu = CreatePopupMenu();
   HMENU exposure = CreatePopupMenu();
   HMENU depth = CreatePopupMenu();
@@ -814,10 +897,10 @@ void showCaptureSettings(HWND hwnd, Window &state)
     return;
   }
   for (size_t i = 0; i < exposure_presets.size(); ++i)
-    AppendMenuA(exposure, MF_STRING | (i == state.capture_settings.exposure ? MF_CHECKED : MF_UNCHECKED),
+    AppendMenuA(exposure, MF_STRING | (i == state.preferences.capture.exposure ? MF_CHECKED : MF_UNCHECKED),
                 exposure_base + static_cast<UINT>(i), exposure_presets[i].label);
   for (size_t i = 0; i < depth_presets.size(); ++i)
-    AppendMenuA(depth, MF_STRING | (i == state.capture_settings.depth ? MF_CHECKED : MF_UNCHECKED),
+    AppendMenuA(depth, MF_STRING | (i == state.preferences.capture.depth ? MF_CHECKED : MF_UNCHECKED),
                 depth_base + static_cast<UINT>(i), depth_presets[i].label);
   if (!AppendMenuA(menu, MF_POPUP | MF_STRING, reinterpret_cast<UINT_PTR>(exposure), "Color exposure"))
   {
@@ -827,24 +910,37 @@ void showCaptureSettings(HWND hwnd, Window &state)
   {
     DestroyMenu(depth); DestroyMenu(menu); return;
   }
-  AppendMenuA(menu, MF_STRING | (state.capture_settings.bilateral ? MF_CHECKED : MF_UNCHECKED),
+  AppendMenuA(menu, MF_STRING | (state.preferences.capture.bilateral ? MF_CHECKED : MF_UNCHECKED),
               bilateral_id, "Bilateral noise filter");
-  AppendMenuA(menu, MF_STRING | (state.capture_settings.edge_aware ? MF_CHECKED : MF_UNCHECKED),
+  AppendMenuA(menu, MF_STRING | (state.preferences.capture.edge_aware ? MF_CHECKED : MF_UNCHECKED),
               edge_id, "Edge-aware filter");
   AppendMenuA(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuA(menu, MF_STRING, reset_id, "Reset viewer settings");
+  AppendMenuA(menu, MF_STRING, reset_id, "Reset camera settings");
+  AppendMenuA(menu, MF_STRING, reset_all_id, "Reset saved preferences...");
   RECT anchor{};
   GetWindowRect(state.settings_button, &anchor);
   const UINT choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY,
                                      anchor.left, anchor.bottom, 0, hwnd, nullptr);
   DestroyMenu(menu); // recursively frees submenus
   if (choice >= exposure_base && choice < exposure_base + exposure_presets.size())
-    state.capture_settings.exposure = choice - exposure_base;
+    state.preferences.capture.exposure = choice - exposure_base;
   else if (choice >= depth_base && choice < depth_base + depth_presets.size())
-    state.capture_settings.depth = choice - depth_base;
-  else if (choice == bilateral_id) state.capture_settings.bilateral = !state.capture_settings.bilateral;
-  else if (choice == edge_id) state.capture_settings.edge_aware = !state.capture_settings.edge_aware;
-  else if (choice == reset_id) state.capture_settings = {};
+    state.preferences.capture.depth = choice - depth_base;
+  else if (choice == bilateral_id) state.preferences.capture.bilateral = !state.preferences.capture.bilateral;
+  else if (choice == edge_id) state.preferences.capture.edge_aware = !state.preferences.capture.edge_aware;
+  else if (choice == reset_id) state.preferences.capture = {};
+  else if (choice == reset_all_id)
+  {
+    if (MessageBoxA(hwnd, "Restore all viewer preferences? This replaces the saved settings file if the folder is writable.",
+                    "Reset preferences", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    state.preferences = {};
+    state.preference_write_blocked = state.preference_path.empty();
+    updateDevices(state, state.detected_serials, true);
+    selectPreferredBackend(state);
+    SendMessageA(state.reconnect, BM_SETCHECK, BST_CHECKED, 0);
+  }
+  else return;
+  saveViewerPreferences(state);
 }
 
 std::string captureSummary(const CaptureSettings &settings)
@@ -879,14 +975,15 @@ void update(HWND hwnd, Window &state)
   {
     const auto &p = *snapshot.preview;
     std::ostringstream report;
-    report << "\r\n" << captureSummary(state.capture_settings);
+    report << "\r\n" << captureSummary(state.preferences.capture);
     if (std::isfinite(p.exposure) && p.exposure > 0 &&
         std::isfinite(p.gain) && p.gain > 0 && std::isfinite(p.gamma) && p.gamma > 0)
       report << std::fixed << std::setprecision(2) << "\r\nReported exposure/gain/gamma: "
              << p.exposure << "/" << p.gain << "/" << p.gamma;
     status += report.str();
   }
-  else if (!running && !state.measurement) status += "\r\nNext capture: " + captureSummary(state.capture_settings);
+  else if (!running && !state.measurement) status += "\r\nNext capture: " + captureSummary(state.preferences.capture);
+  if (!running && !state.measurement && !state.preference_notice.empty()) status += "\r\n" + state.preference_notice;
   const auto &playback = snapshot.playback;
   const bool transport = running && playback.count && !state.closing;
   if (transport)
@@ -1002,16 +1099,15 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view || !state->measure_toggle || !state->record || !state->replay || !state->reconnect || !state->settings_button || !state->pause || !state->previous || !state->next || !state->timeline) return -1;
       for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view, state->measure_toggle, state->record, state->replay, state->reconnect, state->settings_button, state->pause, state->previous, state->next, state->timeline})
         SendMessageA(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
-      SendMessageA(state->device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
-      SendMessageA(state->device, CB_SETCURSEL, 0, 0);
+      updateDevices(*state, {}, true);
       for (const auto &name : getCompiledPacketPipelines())
       {
         if (name == "gl" || name == "dump") continue;
         state->backends.push_back(name);
         SendMessageA(state->backend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
       }
-      SendMessageA(state->backend, CB_SETCURSEL, 0, 0);
-      SendMessageA(state->reconnect, BM_SETCHECK, BST_CHECKED, 0);
+      selectPreferredBackend(*state);
+      SendMessageA(state->reconnect, BM_SETCHECK, state->preferences.reconnect ? BST_CHECKED : BST_UNCHECKED, 0);
       EnableWindow(state->stop, FALSE);
       EnableWindow(state->save, FALSE);
       if (!SetTimer(hwnd, refresh_timer, 33, nullptr)) return -1;
@@ -1020,12 +1116,31 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       return 0;
     }
     case WM_COMMAND:
+      if (!state->closing && !state->sensor.running())
+      {
+        if (LOWORD(wparam) == device_id && HIWORD(wparam) == CBN_SELCHANGE)
+        {
+          state->preferences.serial = selectedSerial(*state);
+          updateDevices(*state, state->detected_serials, true);
+          saveViewerPreferences(*state);
+        }
+        else if (LOWORD(wparam) == backend_id && HIWORD(wparam) == CBN_SELCHANGE)
+        {
+          state->preferences.backend = selectedBackend(*state);
+          saveViewerPreferences(*state);
+        }
+        else if (LOWORD(wparam) == reconnect_id && HIWORD(wparam) == BN_CLICKED)
+        {
+          state->preferences.reconnect = SendMessageA(state->reconnect, BM_GETCHECK, 0, 0) == BST_CHECKED;
+          saveViewerPreferences(*state);
+        }
+      }
       if (!state->closing && LOWORD(wparam) == start_id && HIWORD(wparam) == BN_CLICKED)
       {
         leaveMeasurement(*state);
         state->orbit.reset();
         state->sensor.start(selectedSerial(*state), selectedBackend(*state),
-            SendMessageA(state->reconnect, BM_GETCHECK, 0, 0) == BST_CHECKED, state->capture_settings);
+            SendMessageA(state->reconnect, BM_GETCHECK, 0, 0) == BST_CHECKED, state->preferences.capture);
       }
       if (!state->closing && LOWORD(wparam) == pause_id && HIWORD(wparam) == BN_CLICKED) state->sensor.togglePlayback();
       if (!state->closing && (LOWORD(wparam) == previous_id || LOWORD(wparam) == next_id) && HIWORD(wparam) == BN_CLICKED)
@@ -1235,6 +1350,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR command, int show)
   wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
   if (!RegisterClassA(&wc)) return 1;
   Window state;
+  loadViewerPreferences(state);
   HWND hwnd = CreateWindowA(wc.lpszClassName, "Kinect v2 Viewer", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
       CW_USEDEFAULT, CW_USEDEFAULT, 1200, 770, nullptr, nullptr, instance, &state);
   if (!hwnd) return 1;
