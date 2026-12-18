@@ -4,6 +4,7 @@
 #include "measurement.h"
 #include "recording.h"
 #include "stream_health.h"
+#include "capture_settings.h"
 #include <sstream>
 #include <limits>
 #include <iostream>
@@ -261,6 +262,56 @@ int main()
   for (unsigned i = 2; i <= ReconnectBudget::maximum_attempts; ++i)
     if (!recovery.next(CaptureResult::retryable_error, false) || recovery.attempts() != i) return 46;
   if (recovery.next(CaptureResult::timed_out, false)) return 47;
-  std::cout << "Portable viewer conversions, exports, projection, frozen measurements, recording and stream health passed\n";
+  // Verify the configuration route without issuing any hardware commands.
+  struct FakeConfig
+  {
+    float MinDepth = -1, MaxDepth = -1;
+    bool EnableBilateralFilter = false, EnableEdgeAwareFilter = false;
+  };
+  struct FakeDevice
+  {
+    FakeConfig config;
+    unsigned configured = 0, exposure_calls = 0;
+    ExposureMode mode = ExposureMode::unchanged;
+    float value = 0, gain = 0;
+    void setConfiguration(FakeConfig c) { config = c; ++configured; }
+    void setColorAutoExposure(float v) { mode = ExposureMode::automatic; value = v; ++exposure_calls; }
+    void setColorSemiAutoExposure(float v) { mode = ExposureMode::semi_automatic; value = v; ++exposure_calls; }
+    void setColorManualExposure(float v, float g) { mode = ExposureMode::manual; value = v; gain = g; ++exposure_calls; }
+  };
+  CaptureSettings settings;
+  FakeDevice fake;
+  if (!applyCaptureSettings(fake, FakeConfig{}, settings) ||
+      fake.configured != 1 || fake.exposure_calls != 0 ||
+      fake.config.MinDepth != 0.5f || fake.config.MaxDepth != 4.5f ||
+      !fake.config.EnableBilateralFilter || !fake.config.EnableEdgeAwareFilter) return 48;
+  settings.bilateral = false;
+  settings.edge_aware = false;
+  for (size_t d = 0; d < depth_presets.size(); ++d)
+  {
+    settings.depth = d;
+    for (size_t e = 1; e < exposure_presets.size(); ++e)
+    {
+      settings.exposure = e;
+      FakeDevice target;
+      const auto &preset = exposure_presets[e];
+      if (!applyCaptureSettings(target, FakeConfig{}, settings) ||
+          target.configured != 1 || target.exposure_calls != 1 ||
+          target.mode != preset.mode || target.value != preset.value ||
+          (preset.mode == ExposureMode::manual && target.gain != preset.gain) ||
+          target.config.MinDepth != depth_presets[d].minimum ||
+          target.config.MaxDepth != depth_presets[d].maximum ||
+          target.config.EnableBilateralFilter || target.config.EnableEdgeAwareFilter) return 49;
+    }
+  }
+  settings.exposure = exposure_presets.size();
+  FakeDevice invalid_device;
+  if (applyCaptureSettings(invalid_device, FakeConfig{}, settings) ||
+      invalid_device.configured || invalid_device.exposure_calls) return 50;
+  settings.exposure = 0;
+  settings.depth = depth_presets.size();
+  if (applyCaptureSettings(invalid_device, FakeConfig{}, settings) ||
+      invalid_device.configured || invalid_device.exposure_calls) return 51;
+  std::cout << "Portable viewer conversions, exports, projection, measurements, recording, health and settings passed\n";
   return 0;
 }

@@ -15,6 +15,7 @@
 #include "measurement.h"
 #include "recording.h"
 #include "stream_health.h"
+#include "capture_settings.h"
 #include <sstream>
 #include <iomanip>
 #include <array>
@@ -55,7 +56,8 @@ constexpr int measure_id = 108;
 constexpr int record_id = 109;
 constexpr int replay_id = 110;
 constexpr int reconnect_id = 111;
-constexpr int preview_top = 132;
+constexpr int settings_id = 112;
+constexpr int preview_top = 166;
 constexpr UINT_PTR refresh_timer = 1;
 
 struct Preview
@@ -72,6 +74,7 @@ struct Preview
   uint64_t recorded_sets = 0;
   std::array<SequenceHealth, 3> health{};
   uint64_t wait_polls = 0;
+  float exposure = 0, gain = 0, gamma = 0;
 };
 
 // Live and offline streams use the same conversion and registration path.
@@ -90,6 +93,13 @@ public:
       if (found == frames.end() || !found->second ||
           !convertFrame(*found->second, types[i], preview->images[i]))
         ++invalid_frames_;
+    }
+    if (!preview->images[0].pixels.empty())
+    {
+      const auto &color = *frames.at(Frame::Color);
+      preview->exposure = color.exposure;
+      preview->gain = color.gain;
+      preview->gamma = color.gamma;
     }
     // Preserve the decoded depth samples before the listener releases them.
     if (!preview->images[1].pixels.empty())
@@ -137,11 +147,11 @@ public:
   void stop() { stop_.store(true); }
   void join() { if (worker_.joinable()) worker_.join(); }
 
-  void start(std::string serial, std::string backend, bool reconnect)
-  { launch(false, std::move(serial), std::move(backend), {}, false, reconnect); }
+  void start(std::string serial, std::string backend, bool reconnect, CaptureSettings settings)
+  { launch(false, std::move(serial), std::move(backend), {}, false, reconnect, settings); }
   void refresh() { launch(true, {}, {}); }
-  void record(std::string serial, std::string backend, std::filesystem::path path)
-  { launch(false, std::move(serial), std::move(backend), std::move(path)); }
+  void record(std::string serial, std::string backend, std::filesystem::path path, CaptureSettings settings)
+  { launch(false, std::move(serial), std::move(backend), std::move(path), false, false, settings); }
   void replay(std::filesystem::path path) { launch(false, {}, {}, std::move(path), true); }
 
   SensorSnapshot snapshot()
@@ -152,7 +162,8 @@ public:
 
 private:
   void launch(bool scan_only, std::string serial, std::string backend,
-              std::filesystem::path path = {}, bool playback = false, bool reconnect = false)
+              std::filesystem::path path = {}, bool playback = false, bool reconnect = false,
+              CaptureSettings settings = {})
   {
     if (running()) return;
     join();
@@ -163,7 +174,7 @@ private:
     }
     stop_ = false;
     running_ = true;
-    try { worker_ = std::thread(&SensorWorker::run, this, scan_only, std::move(serial), std::move(backend), std::move(path), playback, reconnect); }
+    try { worker_ = std::thread(&SensorWorker::run, this, scan_only, std::move(serial), std::move(backend), std::move(path), playback, reconnect, settings); }
     catch (...) { running_ = false; setStatus("Unable to start sensor worker."); }
   }
 
@@ -186,7 +197,7 @@ private:
     status_ = std::move(status);
   }
 
-  void run(bool scan_only, std::string serial, std::string backend, std::filesystem::path path, bool playback, bool reconnect)
+  void run(bool scan_only, std::string serial, std::string backend, std::filesystem::path path, bool playback, bool reconnect, CaptureSettings settings)
   {
     try
     {
@@ -194,7 +205,7 @@ private:
       else
       {
         ReconnectBudget budget(reconnect && !scan_only && path.empty());
-        auto result = capture(scan_only, serial, backend, path, budget.attempts());
+        auto result = capture(scan_only, serial, backend, path, budget.attempts(), settings);
         while (budget.next(result, stop_.load()))
         {
           {
@@ -208,7 +219,7 @@ private:
           for (unsigned i = 0; i < 20 && !stop_; ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
           if (stop_) break;
-          result = capture(false, serial, backend, path, budget.attempts());
+          result = capture(false, serial, backend, path, budget.attempts(), settings);
         }
         if (stop_) { if (path.empty()) setStatus("Stopped."); }
         else if (budget.attempts() == ReconnectBudget::maximum_attempts &&
@@ -222,7 +233,8 @@ private:
   }
 
   CaptureResult capture(bool scan_only, std::string &serial, const std::string &backend,
-                        const std::filesystem::path &path, unsigned reconnect_attempt)
+                        const std::filesystem::path &path, unsigned reconnect_attempt,
+                        const CaptureSettings &settings)
   {
     // The context owns devices and the pipeline; keep the listener alive
     // until the context has drained and closed its device.
@@ -268,6 +280,10 @@ private:
       setStatus("Could not open Kinect " + serial + ". Check the USB driver and connection.");
       return CaptureResult::retryable_error;
     }
+    if (stop_) { device->close(); return CaptureResult::done; }
+    if (!settings.valid()) { device->close(); setStatus("Invalid capture settings."); return CaptureResult::fatal_error; }
+    setStatus("Configuring capture settings...");
+    applyCaptureSettings(*device, Freenect2Device::Config{}, settings);
     device->setColorFrameListener(&listener);
     device->setIrAndDepthFrameListener(&listener);
     setStatus("Starting Kinect " + serial + "...");
@@ -448,6 +464,8 @@ struct Window
   HWND record = nullptr;
   HWND replay = nullptr;
   HWND reconnect = nullptr;
+  HWND settings_button = nullptr;
+  CaptureSettings capture_settings;
   std::shared_ptr<const Preview> measurement_preview;
   std::unique_ptr<MeasurementSession> measurement;
   bool invalid_point = false;
@@ -721,8 +739,66 @@ void openRecording(HWND hwnd, Window &state, bool save)
   else if (!GetOpenFileNameW(&dialog)) return;
   leaveMeasurement(state);
   state.orbit.reset();
-  if (save) state.sensor.record(selectedSerial(state), selectedBackend(state), path);
+  if (save) state.sensor.record(selectedSerial(state), selectedBackend(state), path, state.capture_settings);
   else state.sensor.replay(path);
+}
+
+void showCaptureSettings(HWND hwnd, Window &state)
+{
+  if (state.sensor.running()) return;
+  constexpr UINT exposure_base = 300;
+  constexpr UINT depth_base = 330;
+  constexpr UINT bilateral_id = 360, edge_id = 361, reset_id = 362;
+  HMENU menu = CreatePopupMenu();
+  HMENU exposure = CreatePopupMenu();
+  HMENU depth = CreatePopupMenu();
+  if (!menu || !exposure || !depth)
+  {
+    if (menu) DestroyMenu(menu);
+    if (exposure) DestroyMenu(exposure);
+    if (depth) DestroyMenu(depth);
+    return;
+  }
+  for (size_t i = 0; i < exposure_presets.size(); ++i)
+    AppendMenuA(exposure, MF_STRING | (i == state.capture_settings.exposure ? MF_CHECKED : MF_UNCHECKED),
+                exposure_base + static_cast<UINT>(i), exposure_presets[i].label);
+  for (size_t i = 0; i < depth_presets.size(); ++i)
+    AppendMenuA(depth, MF_STRING | (i == state.capture_settings.depth ? MF_CHECKED : MF_UNCHECKED),
+                depth_base + static_cast<UINT>(i), depth_presets[i].label);
+  if (!AppendMenuA(menu, MF_POPUP | MF_STRING, reinterpret_cast<UINT_PTR>(exposure), "Color exposure"))
+  {
+    DestroyMenu(exposure); DestroyMenu(depth); DestroyMenu(menu); return;
+  }
+  if (!AppendMenuA(menu, MF_POPUP | MF_STRING, reinterpret_cast<UINT_PTR>(depth), "Depth range"))
+  {
+    DestroyMenu(depth); DestroyMenu(menu); return;
+  }
+  AppendMenuA(menu, MF_STRING | (state.capture_settings.bilateral ? MF_CHECKED : MF_UNCHECKED),
+              bilateral_id, "Bilateral noise filter");
+  AppendMenuA(menu, MF_STRING | (state.capture_settings.edge_aware ? MF_CHECKED : MF_UNCHECKED),
+              edge_id, "Edge-aware filter");
+  AppendMenuA(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuA(menu, MF_STRING, reset_id, "Reset viewer settings");
+  RECT anchor{};
+  GetWindowRect(state.settings_button, &anchor);
+  const UINT choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY,
+                                     anchor.left, anchor.bottom, 0, hwnd, nullptr);
+  DestroyMenu(menu); // recursively frees submenus
+  if (choice >= exposure_base && choice < exposure_base + exposure_presets.size())
+    state.capture_settings.exposure = choice - exposure_base;
+  else if (choice >= depth_base && choice < depth_base + depth_presets.size())
+    state.capture_settings.depth = choice - depth_base;
+  else if (choice == bilateral_id) state.capture_settings.bilateral = !state.capture_settings.bilateral;
+  else if (choice == edge_id) state.capture_settings.edge_aware = !state.capture_settings.edge_aware;
+  else if (choice == reset_id) state.capture_settings = {};
+}
+
+std::string captureSummary(const CaptureSettings &settings)
+{
+  return std::string("Requested: ") + exposure_presets[settings.exposure].label +
+      " | Depth: " + depth_presets[settings.depth].label +
+      (settings.bilateral ? " | Bilateral on" : " | Bilateral off") +
+      (settings.edge_aware ? " | Edge filter on" : " | Edge filter off");
 }
 
 void update(HWND hwnd, Window &state)
@@ -745,6 +821,18 @@ void update(HWND hwnd, Window &state)
         " | Resets: " + std::to_string(h[0].discontinuities+h[1].discontinuities+h[2].discontinuities) +
         " | 100 ms waits: " + std::to_string(snapshot.preview->wait_polls);
   }
+  if (running && snapshot.preview && status.rfind("Kinect ", 0) == 0)
+  {
+    const auto &p = *snapshot.preview;
+    std::ostringstream report;
+    report << "\r\n" << captureSummary(state.capture_settings);
+    if (std::isfinite(p.exposure) && p.exposure > 0 &&
+        std::isfinite(p.gain) && p.gain > 0 && std::isfinite(p.gamma) && p.gamma > 0)
+      report << std::fixed << std::setprecision(2) << "\r\nReported exposure/gain/gamma: "
+             << p.exposure << "/" << p.gain << "/" << p.gamma;
+    status += report.str();
+  }
+  else if (!running && !state.measurement) status += "\r\nNext capture: " + captureSummary(state.capture_settings);
   if (state.measurement) status = measurementStatus(state, running, status);
   if (status != state.status_text)
   {
@@ -753,6 +841,7 @@ void update(HWND hwnd, Window &state)
   }
   EnableWindow(state.start, !running && !state.closing);
   EnableWindow(state.reconnect, !running && !state.closing);
+  EnableWindow(state.settings_button, !running && !state.closing);
   EnableWindow(state.record, !running && !state.closing);
   EnableWindow(state.replay, !running && !state.closing);
   EnableWindow(state.stop, running && !state.closing);
@@ -818,11 +907,13 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       state->replay = CreateWindowA("BUTTON", "Play file...", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
           752, 12, 96, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(replay_id)), instance, nullptr);
       state->reconnect = CreateWindowA("BUTTON", "Auto reconnect", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-          654, 46, 188, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(reconnect_id)), instance, nullptr);
+          654, 46, 126, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(reconnect_id)), instance, nullptr);
+      state->settings_button = CreateWindowA("BUTTON", "Camera settings", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+          786, 46, 130, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(settings_id)), instance, nullptr);
       state->status = CreateWindowA("STATIC", "Connect a Kinect v2, then select Start.",
-          WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 79, 650, 48, hwnd, nullptr, instance, nullptr);
-      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view || !state->measure_toggle || !state->record || !state->replay || !state->reconnect) return -1;
-      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view, state->measure_toggle, state->record, state->replay, state->reconnect})
+          WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 79, 900, 82, hwnd, nullptr, instance, nullptr);
+      if (!state->start || !state->stop || !state->status || !state->device || !state->refresh || !state->save || !state->backend || !state->backend_label || !state->cloud_toggle || !state->reset_view || !state->measure_toggle || !state->record || !state->replay || !state->reconnect || !state->settings_button) return -1;
+      for (HWND control : {state->device, state->refresh, state->start, state->stop, state->save, state->status, state->backend, state->backend_label, state->cloud_toggle, state->reset_view, state->measure_toggle, state->record, state->replay, state->reconnect, state->settings_button})
         SendMessageA(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
       SendMessageA(state->device, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("First available"));
       SendMessageA(state->device, CB_SETCURSEL, 0, 0);
@@ -847,8 +938,9 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         leaveMeasurement(*state);
         state->orbit.reset();
         state->sensor.start(selectedSerial(*state), selectedBackend(*state),
-            SendMessageA(state->reconnect, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            SendMessageA(state->reconnect, BM_GETCHECK, 0, 0) == BST_CHECKED, state->capture_settings);
       }
+      if (!state->closing && LOWORD(wparam) == settings_id && HIWORD(wparam) == BN_CLICKED) showCaptureSettings(hwnd, *state);
       if (!state->closing && LOWORD(wparam) == record_id && HIWORD(wparam) == BN_CLICKED) openRecording(hwnd, *state, true);
       if (!state->closing && LOWORD(wparam) == replay_id && HIWORD(wparam) == BN_CLICKED) openRecording(hwnd, *state, false);
       if (LOWORD(wparam) == stop_id && HIWORD(wparam) == BN_CLICKED) state->sensor.stop();
@@ -930,11 +1022,11 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       return 0;
     case WM_SIZE:
       if (state->status) MoveWindow(state->status, 12, 79,
-          (std::max)(0, int(LOWORD(lparam)) - 24), 48, TRUE);
+          (std::max)(0, int(LOWORD(lparam)) - 24), 82, TRUE);
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     case WM_GETMINMAXINFO:
-      reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize = {890, 480};
+      reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize = {960, 500};
       return 0;
     case WM_PAINT:
     {
