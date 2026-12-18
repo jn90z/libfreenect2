@@ -28,6 +28,7 @@
 
 #include "libfreenect2/allocator.h"
 #include "libfreenect2/threading.h"
+#include <new>
 
 namespace libfreenect2
 {
@@ -37,7 +38,8 @@ public:
   virtual Buffer *allocate(size_t size)
   {
     Buffer *b = new Buffer;
-    b->data = new unsigned char[size];
+    // The allocator contract reports a failed data allocation in the Buffer.
+    b->data = new (std::nothrow) unsigned char[size];
     b->length = 0;
     b->capacity = size;
     b->allocator = this;

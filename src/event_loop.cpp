@@ -27,6 +27,7 @@
 /** @file event_loop.cpp Event handling. */
 
 #include <libfreenect2/usb/event_loop.h>
+#include <libfreenect2/logging.h>
 
 #include <libusb.h>
 #ifdef _WIN32
@@ -92,13 +93,25 @@ void EventLoop::stop()
 void EventLoop::execute()
 {
   this_thread::set_name("USB");
-  timeval t;
-  t.tv_sec = 0;
-  t.tv_usec = 100000;
-
+  int last_error = LIBUSB_SUCCESS;
   while(!shutdown_)
   {
-    libusb_handle_events_timeout_completed(reinterpret_cast<libusb_context *>(usb_context_), &t, 0);
+    timeval t = {0, 100000};
+    const int result = libusb_handle_events_timeout_completed(
+        static_cast<libusb_context *>(usb_context_), &t, nullptr);
+    if (result == LIBUSB_ERROR_INTERRUPTED)
+      continue;
+    if (result == LIBUSB_SUCCESS)
+    {
+      last_error = LIBUSB_SUCCESS;
+      continue;
+    }
+    // Keep pumping events for pending cancellation callbacks, but avoid a
+    // tight retry loop or flooding the log when the USB backend fails.
+    if (result != last_error)
+      LOG_WARNING << "USB event handling failed: " << libusb_error_name(result);
+    last_error = result;
+    this_thread::sleep_for(chrono::milliseconds(100));
   }
 }
 

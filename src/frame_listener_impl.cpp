@@ -28,6 +28,8 @@
 
 #include <libfreenect2/frame_listener_impl.h>
 #include <libfreenect2/threading.h>
+#include <limits>
+#include <new>
 
 namespace libfreenect2
 {
@@ -49,7 +51,14 @@ Frame::Frame(size_t width, size_t height, size_t bytes_per_pixel, unsigned char 
   if (data_)
     return;
   const size_t alignment = 64;
-  size_t space = width * height * bytes_per_pixel + alignment;
+  // Reject unrepresentable allocation sizes before multiplication or padding.
+  const size_t maximum = (std::numeric_limits<size_t>::max)();
+  if (height != 0 && width > maximum / height)
+    throw std::bad_array_new_length();
+  const size_t pixels = width * height;
+  if (bytes_per_pixel != 0 && pixels > (maximum - alignment) / bytes_per_pixel)
+    throw std::bad_array_new_length();
+  const size_t space = pixels * bytes_per_pixel + alignment;
   rawdata = new unsigned char[space];
   uintptr_t ptr = reinterpret_cast<uintptr_t>(rawdata);
   uintptr_t aligned = (ptr - 1u + alignment) & -alignment;

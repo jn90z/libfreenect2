@@ -320,9 +320,11 @@ IF(ENABLE_OPENCL)
 
     # Major Linux distro stable releases have buggy OpenCL ICD loader.
     # The workaround of disabling exceptions can only be set up during compile time.
-    # Diabling it for all should be harmless. The flag is the same for GCC/Clang/ICC.
+    # Limit the legacy workaround to the OpenCL translation units; core C++
+    # allocation and error handling must retain normal exception semantics.
     IF(UNIX AND NOT APPLE)
-      SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-exceptions")
+      SET_SOURCE_FILES_PROPERTIES(src/opencl_depth_packet_processor.cpp
+        src/opencl_kde_depth_packet_processor.cpp PROPERTIES COMPILE_OPTIONS -fno-exceptions)
     ENDIF()
   ENDIF(OpenCL_FOUND)
 ENDIF(ENABLE_OPENCL)

@@ -80,6 +80,8 @@ class LIBFREENECT2_API Frame
    * @param height Height in pixel
    * @param bytes_per_pixel Bytes per pixel
    * @param data_ Memory to store frame data. If `NULL`, new memory is allocated.
+   * @throws std::bad_array_new_length If the owned allocation size overflows.
+   * @throws std::bad_alloc If the owned allocation fails.
    */
   Frame(size_t width, size_t height, size_t bytes_per_pixel, unsigned char *data_ = NULL);
   virtual ~Frame();
