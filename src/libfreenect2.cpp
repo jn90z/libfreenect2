@@ -321,11 +321,11 @@ private:
   Freenect2ReplayImpl *context_;
   const PacketPipeline* pipeline_;
   size_t buffer_size_;
-  DepthPacket packet_;
+  DepthPacket packet_{};
 
   std::vector<std::string> frame_filenames_;
-  libfreenect2::thread* t_;
-  bool running_;
+  libfreenect2::thread* t_ = nullptr;
+  std::atomic<bool> running_{false};
 
   Freenect2Device::IrCameraParams ir_camera_params_;
   Freenect2Device::ColorCameraParams rgb_camera_params_;
@@ -1359,7 +1359,6 @@ Freenect2ReplayDevice::Freenect2ReplayDevice(Freenect2ReplayImpl *context, const
 {
   size_t single_image = 512*424*11/8;
   buffer_size_ = 10 * single_image;
-  pipeline_->getDepthPacketProcessor()->allocateBuffer(packet_, buffer_size_);
 }
 
 Freenect2ReplayDevice::~Freenect2ReplayDevice()
@@ -1437,34 +1436,28 @@ bool Freenect2ReplayDevice::open()
 {
   LOG_INFO << "opening...";
 
-  // May add file checking or params loading
-
-  return true;
+  try
+  {
+    pipeline_->getDepthPacketProcessor()->allocateBuffer(packet_, buffer_size_);
+    return packet_.memory && packet_.memory->data && packet_.memory->capacity >= buffer_size_;
+  }
+  catch (const std::exception &ex)
+  {
+    LOG_ERROR << "Replay allocation failed: " << ex.what();
+    return false;
+  }
 }
 
 bool Freenect2ReplayDevice::close()
 {
-  LOG_INFO << "closing...";
-
-  if(running_ == false)
+  stop(); // join even after natural end of input
+  if (pipeline_->getRgbPacketProcessor())
+    pipeline_->getRgbPacketProcessor()->setFrameListener(nullptr);
+  if (auto *processor = pipeline_->getDepthPacketProcessor())
   {
-    LOG_INFO << "already closed, doing nothing";
-    return true;
+    processor->setFrameListener(nullptr);
+    if (packet_.memory) processor->releaseBuffer(packet_);
   }
-
-  if(running_ == true)
-  {
-    stop();
-  }
-
-  if(pipeline_->getRgbPacketProcessor() != 0)
-    pipeline_->getRgbPacketProcessor()->setFrameListener(0);
-
-  if(pipeline_->getDepthPacketProcessor() != 0)
-    pipeline_->getDepthPacketProcessor()->setFrameListener(0);
-
-  running_ = false;
-  LOG_INFO << "closed";
   return true;
 }
 
@@ -1490,7 +1483,7 @@ bool Freenect2ReplayDevice::processRawFrame(Frame::Type type, Frame* frame)
 
 void Freenect2ReplayDevice::processRgbFrame(Frame* frame)
 {
-  RgbPacket packet;
+  RgbPacket packet{};
   
   packet.timestamp = frame->timestamp;
   packet.sequence = frame->sequence;
@@ -1505,7 +1498,7 @@ void Freenect2ReplayDevice::processRgbFrame(Frame* frame)
 
 void Freenect2ReplayDevice::processDepthFrame(Frame* frame)
 {
-  DepthPacket packet;
+  DepthPacket packet{};
 
   packet.timestamp = frame->timestamp;
   packet.sequence = frame->sequence;
@@ -1522,15 +1515,25 @@ void Freenect2ReplayDevice::loadP0Tables(unsigned char* buffer, size_t buffer_le
 
 void Freenect2ReplayDevice::static_execute(void* arg)
 {
-  static_cast<Freenect2ReplayDevice*>(arg)->run();
+  auto *device = static_cast<Freenect2ReplayDevice*>(arg);
+  try { device->run(); }
+  catch (const std::exception &ex) { try { LOG_ERROR << "Replay failed: " << ex.what(); } catch (...) {} }
+  catch (...) { try { LOG_ERROR << "Replay failed unexpectedly"; } catch (...) {} }
+  device->running_ = false;
 }
 
 bool Freenect2ReplayDevice::start()
 {
+  if (running_ || !packet_.memory || !packet_.memory->data) return false;
+  stop(); // reap a completed prior thread before restarting
   running_ = true;
-  t_ = new libfreenect2::thread(static_execute, this);
-  LOG_INFO << "replay started";
-  return running_;
+  try { t_ = new libfreenect2::thread(static_execute, this); }
+  catch (...)
+  {
+    running_ = false;
+    return false;
+  }
+  return true;
 }
 
 bool Freenect2ReplayDevice::startStreams(bool enable_rgb, bool enable_depth)
@@ -1543,10 +1546,12 @@ bool Freenect2ReplayDevice::startStreams(bool enable_rgb, bool enable_depth)
 bool Freenect2ReplayDevice::stop()
 {
   running_ = false;
-  t_->join();
-  delete t_;
-  t_ = NULL;
-  LOG_INFO << "replay stopped";
+  if (t_)
+  {
+    t_->join();
+    delete t_;
+    t_ = nullptr;
+  }
   return true;
 }
 
@@ -1616,7 +1621,7 @@ void Freenect2ReplayDevice::run()
 
     if (hasSuffix(frame, ".depth"))
     {
-      std::ifstream fd(frame.c_str());
+      std::ifstream fd(frame.c_str(), std::ios::binary);
       
       if(!fd)
       {
@@ -1652,7 +1657,8 @@ void Freenect2ReplayDevice::run()
         packet_.buffer_length = length;
 
         pipeline_->getDepthPacketProcessor()->process(packet_);
-        pipeline_->getDepthPacketProcessor()->allocateBuffer(packet_, buffer_size_);
+        // Direct synchronous decoding does not consume packet_.memory.
+        // Reuse the same buffer until close() releases it.
       }
       else
       {

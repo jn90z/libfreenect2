@@ -31,6 +31,8 @@
 #include <cstdlib>
 #include <string>
 #include <algorithm>
+#include <chrono>
+#include <mutex>
 
 #ifdef LIBFREENECT2_WITH_PROFILING
 #include <vector>
@@ -38,13 +40,6 @@
 #include <cmath>
 #endif
 
-#ifdef LIBFREENECT2_WITH_CXX11_SUPPORT
-#include <chrono>
-#endif
-
-#ifdef LIBFREENECT2_WITH_OPENGL_SUPPORT
-#include <GLFW/glfw3.h>
-#endif
 
 namespace libfreenect2
 {
@@ -117,9 +112,12 @@ public:
   virtual void log(Level level, const std::string &message)
   {
     if(level > level_) return;
+    std::lock_guard<std::mutex> lock(output_mutex_);
 
     (level <= Warning ? std::cerr : std::cout) << "[" << level2str(level) << "] " << message << std::endl;
   }
+private:
+  std::mutex output_mutex_;
 };
 
 Logger *createConsoleLogger(Logger::Level level)
@@ -161,12 +159,18 @@ LogMessage::LogMessage(Logger *logger, Logger::Level level, const char *source):
 
 LogMessage::~LogMessage()
 {
-  if(logger_ != 0 && stream_.good())
+  // Destructors must not terminate a worker if formatting or a custom
+  // logging callback throws while reporting another failure.
+  try
   {
-    const std::string &message = stream_.str();
-    if (message.size())
-      logger_->log(level_, message);
+    if(logger_ != 0 && stream_.good())
+    {
+      const std::string message = stream_.str();
+      if (!message.empty())
+        logger_->log(level_, message);
+    }
   }
+  catch (...) {}
 }
 
 std::ostream &LogMessage::stream()
@@ -196,13 +200,7 @@ class Timer
   double duration;
   size_t count;
 
-  Timer()
-  {
-#if defined(LIBFREENECT2_WITH_OPENGL_SUPPORT)
-    glfwInit();
-#endif
-    reset();
-  }
+  Timer() { reset(); }
 
   void reset()
   {
@@ -210,47 +208,21 @@ class Timer
     count = 0;
   }
 
-#ifdef LIBFREENECT2_WITH_CXX11_SUPPORT
-  std::chrono::time_point<std::chrono::high_resolution_clock> time_start;
+  std::chrono::steady_clock::time_point time_start;
 
   void start()
   {
-    time_start = std::chrono::high_resolution_clock::now();
+    time_start = std::chrono::steady_clock::now();
   }
 
   double stop()
   {
-    auto time_diff = std::chrono::high_resolution_clock::now() - time_start;
-    double this_duration = std::chrono::duration_cast<std::chrono::duration<double>>(time_diff).count();
-    duration += this_duration;
-    count++;
-    return this_duration;
+    const auto elapsed = std::chrono::steady_clock::now() - time_start;
+    const double seconds = std::chrono::duration<double>(elapsed).count();
+    duration += seconds;
+    ++count;
+    return seconds;
   }
-#elif defined(LIBFREENECT2_WITH_OPENGL_SUPPORT)
-  double time_start;
-
-  void start()
-  {
-    time_start = glfwGetTime();
-  }
-
-  double stop()
-  {
-    double this_duration = glfwGetTime() - time_start;
-    duration += this_duration;
-    count++;
-    return this_duration;
-  }
-#else
-  void start()
-  {
-  }
-
-  double stop()
-  {
-    return 0;
-  }
-#endif
 };
 
 class WithPerfLoggingImpl: public Timer

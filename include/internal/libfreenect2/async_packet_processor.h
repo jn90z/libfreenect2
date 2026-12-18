@@ -31,6 +31,9 @@
 
 #include <libfreenect2/threading.h>
 #include <libfreenect2/packet_processor.h>
+#include <libfreenect2/logging.h>
+#include <exception>
+#include <stdexcept>
 
 namespace libfreenect2
 {
@@ -50,9 +53,10 @@ public:
    * @param processor Object performing the processing.
    */
   AsyncPacketProcessor(PacketProcessorPtr processor) :
-    processor_(processor),
+    processor_(checkedProcessor(processor)),
     current_packet_available_(false),
     shutdown_(false),
+    failed_(false),
     thread_(&AsyncPacketProcessor<PacketT>::static_execute, this)
   {
   }
@@ -74,7 +78,7 @@ public:
     // not necessarily mean there is no packet queued for the worker yet.
     if (!packet_mutex_.try_lock())
       return false;
-    const bool idle = !current_packet_available_ && !shutdown_;
+    const bool idle = !current_packet_available_ && !shutdown_ && !failed_;
     packet_mutex_.unlock();
     return idle;
   }
@@ -87,7 +91,8 @@ public:
 
   virtual bool good()
   {
-    return processor_->good();
+    libfreenect2::lock_guard l(packet_mutex_);
+    return !failed_ && !shutdown_ && processor_->good();
   }
 
   virtual void process(const PacketT &packet)
@@ -97,6 +102,13 @@ public:
       // Normally the single producer calls ready() first. Even if a packet
       // is already queued, never silently replace its owned buffer.
       packet_condition_.wait(l, [this] { return !current_packet_available_; });
+      if (failed_ || shutdown_)
+      {
+        // process() consumes ownership even when a fault raced with ready().
+        PacketT discarded = packet;
+        releaseSafely(discarded);
+        return;
+      }
       current_packet_ = packet;
       current_packet_available_ = true;
     }
@@ -116,9 +128,10 @@ public:
 private:
   PacketProcessorPtr processor_;  ///< The processing routine, executed in the asynchronous thread.
   bool current_packet_available_; ///< Whether #current_packet_ still needs processing.
-  PacketT current_packet_;        ///< Packet being processed.
+  PacketT current_packet_{};        ///< Packet being processed.
 
   bool shutdown_;
+  bool failed_; // protected by packet_mutex_; recreate the pipeline after a fault
   libfreenect2::mutex packet_mutex_; ///< Mutex indicating a new packet can be stored in #current_packet_.
   libfreenect2::condition_variable packet_condition_; ///< Mutex indicating processing is blocked on lack of packets.
   libfreenect2::thread thread_; ///< Asynchronous thread.
@@ -132,11 +145,33 @@ private:
     static_cast<AsyncPacketProcessor<PacketT> *>(data)->execute();
   }
 
+  static PacketProcessorPtr checkedProcessor(PacketProcessorPtr processor)
+  {
+    if (!processor) throw std::invalid_argument("Null asynchronous processor");
+    return processor;
+  }
+
+  void reportFailure(const char *message) noexcept
+  {
+    failed_ = true;
+    // A diagnostic must never prevent releasing an owned packet.
+    try { LOG_ERROR << "Async decoder stopped: " << message; }
+    catch (...) {}
+  }
+
+  void releaseSafely(PacketT &packet) noexcept
+  {
+    try { releaseBuffer(packet); }
+    catch (const std::exception &ex) { reportFailure(ex.what()); }
+    catch (...) { reportFailure("buffer release failed"); }
+  }
+
   /** Asynchronously process a provided packet. */
   void execute()
   {
-    this_thread::set_name(processor_->name());
     libfreenect2::unique_lock l(packet_mutex_);
+    try { this_thread::set_name(processor_->name()); }
+    catch (...) { reportFailure("thread naming failed"); }
 
     for (;;)
     {
@@ -144,24 +179,19 @@ private:
       if (!current_packet_available_)
         break;
 
-      // Drain a queued packet even when shutdown was requested.
+      // Drain a queued packet on shutdown; fail closed on an exception,
+      // since a partially completed decoder may no longer be reusable.
+      try
       {
-        // invoke process impl
-        if (processor_->good())
+        if (!failed_ && processor_->good())
           processor_->process(current_packet_);
-        /*
-         * The stream parser passes the buffer asynchronously to processors so
-         * it can not wait after process() finishes and free the buffer.  In
-         * theory releaseBuffer() should be called as soon as the access to it
-         * is finished, but right now no new allocateBuffer() will be called
-         * before ready() becomes true, so releaseBuffer() in the main loop of
-         * the async processor is OK.
-         */
-        releaseBuffer(current_packet_);
-
-        current_packet_available_ = false;
-        packet_condition_.notify_all();
       }
+      catch (const std::exception &ex) { reportFailure(ex.what()); }
+      catch (...) { reportFailure("unknown exception"); }
+
+      releaseSafely(current_packet_);
+      current_packet_available_ = false;
+      packet_condition_.notify_all();
     }
   }
 };

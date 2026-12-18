@@ -131,27 +131,20 @@ DumpDepthPacketProcessor::~DumpDepthPacketProcessor(){
 }
 
 void DumpDepthPacketProcessor::process(const DepthPacket &packet) {
-  Frame* depth_frame = new Frame(1, 1, packet.buffer_length);
-
-  depth_frame->timestamp = packet.timestamp;
-  depth_frame->sequence = packet.sequence;
-  depth_frame->format = Frame::Raw;
-  std::memcpy(depth_frame->data, packet.buffer, packet.buffer_length);
-
-  Frame* ir_frame = new Frame(1, 1, packet.buffer_length, depth_frame->data);
-  ir_frame->timestamp = packet.timestamp;
-  ir_frame->sequence = packet.sequence;
-  ir_frame->data = packet.buffer;
-  ir_frame->format = Frame::Raw;
-
-  if (!listener_->onNewFrame(Frame::Ir, ir_frame)) {
-    delete ir_frame;
+  if (!listener_ || !packet.buffer || !packet.buffer_length) return;
+  // Both raw frames must own their payload independently of the decoder's
+  // input buffer and of the listener's decision to accept the other frame.
+  auto depth = std::make_unique<Frame>(1, 1, packet.buffer_length);
+  auto ir = std::make_unique<Frame>(1, 1, packet.buffer_length);
+  for (auto *frame : {ir.get(), depth.get()})
+  {
+    frame->timestamp = packet.timestamp;
+    frame->sequence = packet.sequence;
+    frame->format = Frame::Raw;
+    std::memcpy(frame->data, packet.buffer, packet.buffer_length);
   }
-  ir_frame = NULL;
-  if (!listener_->onNewFrame(Frame::Depth, depth_frame)) {
-    delete depth_frame;
-  }
-  depth_frame = NULL;
+  if (listener_->onNewFrame(Frame::Ir, ir.get())) ir.release();
+  if (listener_->onNewFrame(Frame::Depth, depth.get())) depth.release();
 }
 
 const unsigned char* DumpDepthPacketProcessor::getP0Tables() { return p0table_; }

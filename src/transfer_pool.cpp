@@ -231,9 +231,26 @@ void TransferPool::onTransferComplete(TransferPool::Transfer* t)
   }
 
   // Do not hold the submission lock while processing the payload.
-  processTransfer(t->transfer);
+  bool callback_failed = false;
+  try { processTransfer(t->transfer); }
+  catch (const std::exception &ex)
+  {
+    callback_failed = true;
+    try { LOG_ERROR << "USB data callback failed: " << ex.what(); } catch (...) {}
+  }
+  catch (...)
+  {
+    callback_failed = true;
+    try { LOG_ERROR << "USB data callback failed"; } catch (...) {}
+  }
+  if (callback_failed && callback_)
+  {
+    try { callback_->onDataLost(); } catch (...) {}
+  }
 
   libfreenect2::lock_guard lock(state_mutex_);
+  // Never unwind through the libusb C callback or leave cancellation waiting.
+  if (callback_failed) enable_submit_ = false;
   if (enable_submit_)
   {
     const int result = libusb_submit_transfer(t->transfer);

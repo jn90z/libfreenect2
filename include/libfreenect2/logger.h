@@ -91,6 +91,7 @@ LIBFREENECT2_API Logger *createConsoleLoggerWithDefaultLevel();
 LIBFREENECT2_API Logger *getGlobalLogger();
 
 /** Set the logger for all log output in this library.
+ * Replace only when no library worker threads are logging.
  * @param logger Pointer to your logger, or `NULL` to disable logging. The memory will be freed automatically. You should not free the pointer.
  */
 LIBFREENECT2_API void setGlobalLogger(Logger *logger);
