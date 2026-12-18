@@ -67,6 +67,7 @@ public:
    * @param dz Depth value (millimeter)
    * @param[out] cx Undistorted color coordinate x (normalized)
    * @param[out] cy Undistorted color coordinate y (normalized)
+   * Invalid depth, coordinates or non-finite results produce NaN in both outputs.
    */
   void apply(int dx, int dy, float dz, float& cx, float &cy) const;
 
@@ -77,7 +78,8 @@ public:
    * @param[out] registered Color image for the depth image (512x424)
    * @param enable_filter Filter out pixels not visible to both cameras.
    * @param[out] bigdepth If not `NULL`, return mapping of depth onto colors (1920x1082 float). **1082** not 1080, with a blank top and bottom row.
-   * @param[out] color_depth_map Index of mapped color pixel for each depth pixel (512x424).
+   * @param[out] color_depth_map Index of mapped color pixel for each depth pixel (512x424), or -1 if unmapped.
+   * Invalid frame dimensions or a missing data buffer leave outputs unchanged.
    */
   void apply(const Frame* rgb, const Frame* depth, Frame* undistorted, Frame* registered, const bool enable_filter = true, Frame* bigdepth = 0, int* color_depth_map = 0) const;
 
@@ -94,7 +96,7 @@ public:
    * @param c Column (x) index in depth image.
    * @param[out] x X coordinate of the 3-D point (meter).
    * @param[out] y Y coordinate of the 3-D point (meter).
-   * @param[out] z Z coordinate of the 3-D point (meter).
+   * @param[out] z Z coordinate of the 3-D point (meter). Invalid input produces NaN for all coordinates.
    * @param[out] rgb Color of the 3-D point (BGRX). To unpack the data, use
    *
    *     const uint8_t *p = reinterpret_cast<uint8_t*>(&rgb);
