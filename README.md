@@ -1,269 +1,190 @@
-# libfreenect2
+# libfreenect2 — Kinect v2 Portable
 
-## Modernization branch: Windows portable viewer
+Modern C++ driver and native Windows application for the Microsoft Kinect v2 (Xbox One / Kinect for Windows v2).
 
-See [credits and provenance](CREDITS.md) for original and related project acknowledgments.
+**Maintainer of this modernization branch:** Joseph Niksa ([@jn90z](https://github.com/jn90z))  
+**Branch:** `modernization/portable-kinect-v2`  
+**Status:** Development preview. Windows and Linux CI pass at the last verified baseline; physical sensor and clean Windows system validation are still pending.
 
-See the [modernization audit](doc/modernization-audit.md) for the comparison with the newer libfreenect2-metal fork and integration priorities.
+[Builds and downloads](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml) · [Portable guide](PORTABLE.md) · [Report an issue](https://github.com/jn90z/libfreenect2/issues) · [Credits](CREDITS.md)
 
-The development branch uses C++17, CMake and current dependency packages. Windows x64 and Linux builds and hardware-independent regression tests run in [GitHub Actions](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml).
+## Download and run (Windows x64)
 
-For Windows, download the `KinectV2-preview-x64` artifact from a successful build, extract both the Actions artifact and its contained ZIP, and launch `KinectV2Viewer.exe`. Use **Refresh** to discover sensors, choose a serial number or **First available**, and click **Start** to view color, depth, infrared and factory-registered color streams. Use **Save snapshot** to save a displayed stream as a BMP image (depth and infrared BMPs are visualization intensities). The snapshot menu also exports decoded and undistorted depth as float PFM (millimeters), and factory-calibrated colored point clouds as binary PLY (meters). See [portable guide](PORTABLE.md). Click **Stop** before unplugging when possible. The viewer defaults to CPU depth decoding and lists compiled worker-compatible GPU backends, shows firmware, frame-set rate and rejected/missing frames; `Protonect.exe` remains available for advanced pipeline options and troubleshooting.
+1. Open the [Modern build workflow](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml), select a successful run for this branch, and download the **KinectV2-preview-x64** artifact. GitHub may require you to sign in.
+2. Extract the Actions download and its contained `KinectV2-preview-x64.zip`. Keep all files in the extracted folder together.
+3. Connect a powered Kinect v2 to a compatible USB 3 port and make sure its Windows USB driver is configured (see below).
+4. Open **KinectV2Viewer.exe**, choose a sensor, select the available depth backend (CPU by default), and click **Start**.
+5. Use **Save snapshot** for images, depth maps or point clouds. Click **Stop** before disconnecting the camera when possible.
 
-The application does not install a system USB driver. A powered Kinect v2, compatible USB 3 controller and correctly configured USB driver are still required; the portable ZIP also includes the app-local Visual C++ redistributable DLLs. A clean Windows 10/11 installation with a configured USB driver still needs validation. Physical camera operation has not yet been verified for this modernization branch. See the driver setup guidance below.
+No application installation, Python, .NET runtime installation, Visual Studio, Kinect SDK, or vcpkg is required to run the portable package. The application does not download DLLs at startup. Windows system components, a configured Kinect USB driver and compatible hardware remain prerequisites.
 
+See the [portable application guide](PORTABLE.md) included in each ZIP.
 
-## Table of Contents
+## Application features
 
-* [Description](README.md#description)
-* [Requirements](README.md#requirements)
-* [Troubleshooting](README.md#troubleshooting-and-reporting-bugs)
-* [Maintainers](README.md#maintainers)
-* [Installation](README.md#installation)
-  * [Windows / Visual Studio](README.md#windows--visual-studio)
-  * [MacOS](README.md#macos)
-  * [Linux](README.md#linux)
-* [API Documentation (external)](https://openkinect.github.io/libfreenect2/)
+- Native Windows x64 application using C++17 and Win32.
+- Sensor detection, serial-number selection, Start, Stop and Refresh controls.
+- Live RGB (1920 × 1080), depth (512 × 424), infrared (512 × 424), and factory-registered color.
+- CPU depth processing; selectable OpenCL/CUDA backends when compiled and initialized successfully.
+- Firmware information, frame-set rate and rejected/missing frame counts.
+- Snapshot export:
 
-## Description
+| Format | Content |
+|---|---|
+| BMP | RGB, infrared intensity, depth intensity or registered color |
+| PFM | Decoded or factory-undistorted 32-bit float depth, in millimeters |
+| PLY | Colored point cloud, XYZ in meters and RGB color |
 
-Driver for Kinect for Windows v2 (K4W2) devices (release and developer preview).
+PFM preserves invalid sample values and is little-endian, bottom row first. PLY contains valid finite geometry, with +X right, +Y down and +Z forward in the depth-camera frame. Unmapped registered colors may be black. This exports a single frame, not a fused mesh.
 
-Note: libfreenect2 does not do anything for either Kinect for Windows v1 or Kinect for Xbox 360 sensors. Use libfreenect1 for those sensors.
+`Protonect.exe` remains a separate CLI/reference viewer for debugging and testing the shared driver. It is not required to launch KinectV2Viewer.
 
-If you are using libfreenect2 in an academic context, please cite our work using the following DOI: [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.50641.svg)](https://doi.org/10.5281/zenodo.50641)
+### Development status
 
+| Component | Status |
+|---|---|
+| Windows x64 / Linux build | Automated CI |
+| Native viewer | Implemented; sensor validation pending |
+| CPU depth processing | Included in standard build |
+| OpenGL | Optional Protonect backend; requires compatible GPU/context |
+| OpenCL / CUDA | Optional code paths; not included in standard CI ZIP |
+| Metal, body tracking, firmware updates | Not implemented in this branch |
+| Interactive 3D viewer, recording/replay | Planned |
 
+## Package contents and size
 
-If you use the KDE depth unwrapping algorithm implemented in the library, please also cite this ECCV 2016 [paper](http://users.isy.liu.se/cvl/perfo/abstracts/jaremo16.html).
+The portable bundle includes both executables, `freenect2.dll`, libusb, TurboJPEG, GLFW, transitive vcpkg DLLs and app-local Microsoft Visual C++ runtime DLLs. It also includes documentation and licensing notices. Do not distribute just the viewer executable without its associated libraries.
 
-This driver supports:
-* RGB image transfer
-* IR and depth image transfer
-* registration of RGB and depth images
+A verified example is [build 50227772876 (baf9915)](https://github.com/jn90z/libfreenect2/actions/runs/50227772876):
 
-Missing features:
-* firmware updates (see [issue #460](https://github.com/OpenKinect/libfreenect2/issues/460) for WiP)
+| Item | Size (bytes) |
+|---|---:|
+| KinectV2Viewer.exe | 84,992 |
+| Protonect.exe | 78,848 |
+| freenect2.dll | 258,560 |
+| Inner portable ZIP | 1,560,131 |
+| Entire extracted package | 4,192,041 |
 
-Watch the OpenKinect wiki at www.openkinect.org and the mailing list at https://groups.google.com/forum/#!forum/openkinect for the latest developments and more information about the K4W2 USB protocol.
+Sizes vary by build configuration and dependency versions. Future packages include `PACKAGE-MANIFEST.json` with per-file size and SHA-256, and `dependency-versions.txt` with vcpkg version information. The manifest lists the package files excluding itself.
 
-The API reference documentation is provided here https://openkinect.github.io/libfreenect2/.
+## Hardware and driver setup
 
-## Requirements
+- Kinect **v2** (Xbox One or Kinect for Windows v2) with its powered Windows/USB adapter.
+- A compatible USB 3 controller and cable. USB 2 is not supported. Avoid hubs when diagnosing enumeration or bandwidth problems.
+- Windows 10/11 x64 is the intended portable application target; Windows Server 2022 runner builds and smoke tests are automated. Real Windows 10/11 sensor testing is pending.
+- Kinect v1 / Xbox 360 devices are not supported by this project; use [libfreenect](https://github.com/OpenKinect/libfreenect) for that generation.
 
-### Hardware requirements
+### Windows USB driver
 
-* USB 3.0 controller. USB 2 is not supported.
+The USB system driver is separate from the user-mode DLL bundle. The branch requests the UsbDk backend through libusb on Windows.
 
-Intel and NEC USB 3.0 host controllers are known to work. ASMedia controllers are known to not work.
+1. Obtain UsbDk from its [official releases](https://github.com/daynix/UsbDk/releases) and follow its installation guidance. Administrative privileges may be necessary.
+2. Connect the powered Kinect v2 and refresh the sensor list.
+3. If UsbDk is unsuitable, the original project documents libusbK as an alternative using [Zadig](https://zadig.akeo.ie/). Follow the [upstream Windows driver instructions](https://github.com/OpenKinect/libfreenect2#installation) carefully. Do not configure both alternative driver approaches simultaneously or replace unrelated USB device drivers.
 
-Virtual machines likely do not work, because USB 3.0 isochronous transfer is quite delicate.
+The portable ZIP intentionally excludes USB driver installers; it does not change the operating system driver configuration. Driver installation, compatibility and restoration procedures require separate validation on the target PC.
 
-##### Requirements for multiple Kinects
+## Build from source
 
-It has been reported to work for up to 5 devices on a high-end PC using multiple separate PCI Express USB3 expansion cards (with NEC controller chip). If you're using Linux, you may have to [increase USBFS memory buffers](https://github.com/OpenKinect/libfreenect2/wiki/Troubleshooting#multiple-kinects-try-increasing-usbfs-buffer-size). Depending on the number of Kinects, you may need to use an even larger buffer size. If you're using an expansion card, make sure it's not plugged into an PCI-E x1 slot. A single lane doesn't have enough bandwidth. x8 or x16 slots usually work.
+This section is for developers, not portable application users. The maintained build configuration uses CMake 3.16+ and C++17. CI currently uses Visual Studio 2022 on Windows and Ubuntu 24.04 on Linux.
 
-### Operating system requirements
+Clone this branch rather than the original upstream source:
 
-* Windows 7 (buggy), Windows 8, Windows 8.1, and probably Windows 10
-* Debian, Ubuntu 14.04 or newer, probably other Linux distros. Recommend kernel 3.16+ or as new as possible.
-* Mac OS X
-
-### Requirements for optional features
-
-* OpenGL depth processing: OpenGL 3.1 (Windows, Linux, Mac OS X). OpenGL ES is not supported at the moment.
-* OpenCL depth processing: OpenCL 1.1
-* CUDA depth processing: CUDA (6.5 and 7.5 are tested; The minimum version is not clear.)
-* VAAPI JPEG decoding: Intel (minimum Ivy Bridge or newer) and Linux only
-* VideoToolbox JPEG decoding: Mac OS X only
-* OpenNI2 integration: OpenNI2 2.2.0.33
-* Jetson TK1: Linux4Tegra 21.3 or later. Check [Jetson TK1 issues](https://github.com/OpenKinect/libfreenect2/wiki/Troubleshooting#jetson-tk1-issues) before installation. Jetson TX1 is not yet supported as the developers don't have one, but it may be easy to add the support.
-
-## Troubleshooting and reporting bugs
-
-First, check https://github.com/OpenKinect/libfreenect2/wiki/Troubleshooting for known issues.
-
-When you report USB issues, please attach relevant debug log from running the program with environment variable `LIBUSB_DEBUG=3`, and relevant log from `dmesg`. Also include relevant hardware information `lspci` and `lsusb -t`.
-
-## Maintainers
-
-* Joshua Blake <joshblake@gmail.com>
-* Florian Echtler
-* Christian Kerl
-* Lingzhu Xiang (development/master branch)
-
-## Installation
-
-### Windows / Visual Studio
-
-* Install UsbDk driver
-
-    1. (Windows 7) You must first install Microsoft Security Advisory 3033929 otherwise your USB keyboards and mice will stop working!
-    2. Download the latest x64 installer from https://github.com/daynix/UsbDk/releases, install it.
-    3. If UsbDk somehow does not work, uninstall UsbDk and follow the libusbK instructions.
-
-    This doesn't interfere with the Microsoft SDK. Do not install both UsbDK and libusbK drivers
-* (Alternatively) Install libusbK driver
-
-    You don't need the Kinect for Windows v2 SDK to build and install libfreenect2, though it doesn't hurt to have it too. You don't need to uninstall the SDK or the driver before doing this procedure.
-
-    Install the libusbK backend driver for libusb. Please follow the steps exactly:
-
-    1. Download Zadig from http://zadig.akeo.ie/.
-    2. Run Zadig and in options, check "List All Devices" and uncheck "Ignore Hubs or Composite Parents"
-    3. Select the "Xbox NUI Sensor (composite parent)" from the drop-down box. (Important: Ignore the "NuiSensor Adaptor" varieties, which are the adapter, NOT the Kinect) The current driver will list usbccgp. USB ID is VID 045E, PID 02C4 or 02D8.
-    4. Select libusbK (v3.0.7.0 or newer) from the replacement driver list.
-    5. Click the "Replace Driver" button. Click yes on the warning about replacing a system driver. (This is because it is a composite parent.)
-
-    To uninstall the libusbK driver (and get back the official SDK driver, if installed):
-
-    1. Open "Device Manager"
-    2. Under "libusbK USB Devices" tree, right click the "Xbox NUI Sensor (Composite Parent)" device and select uninstall.
-    3. Important: Check the "Delete the driver software for this device." checkbox, then click OK.
-
-    If you already had the official SDK driver installed and you want to use it:
-
-    4. In Device Manager, in the Action menu, click "Scan for hardware changes."
-
-    This will enumerate the Kinect sensor again and it will pick up the K4W2 SDK driver, and you should be ready to run KinectService.exe again immediately.
-
-    You can go back and forth between the SDK driver and the libusbK driver very quickly and easily with these steps.
-
-* Install libusb
-
-    Download the latest build (.7z file) from https://github.com/libusb/libusb/releases, and extract as `depends/libusb` (rename folder `libusb-1.x.y` to `libusb` if any).
-* Install TurboJPEG
-
-    Download the `-vc64.exe` installer from http://sourceforge.net/projects/libjpeg-turbo/files, extract it to `c:\libjpeg-turbo64` (the installer's default) or `depends/libjpeg-turbo64`, or anywhere as specified by the environment variable `TurboJPEG_ROOT`.
-* Install GLFW
-
-    Download from http://www.glfw.org/download.html (64-bit), extract as `depends/glfw` (rename `glfw-3.x.x.bin.WIN64` to `glfw`), or anywhere as specified by the environment variable `GLFW_ROOT`.
-* Install OpenCL (optional)
-    1. Intel GPU: Download "Intel® SDK for OpenCL™ Applications 2016" from https://software.intel.com/en-us/intel-opencl (requires free registration) and install it.
-* Install CUDA (optional, Nvidia only)
-    1. Download CUDA Toolkit and install it. You MUST install the samples too.
-* Install OpenNI2 (optional)
-
-    Download OpenNI 2.2.0.33 (x64) from http://structure.io/openni, install it to default locations (`C:\Program Files...`).
-* Build
-
-    The default installation path is `install`, you may change it by editing `CMAKE_INSTALL_PREFIX`.
-    ```
-    mkdir build && cd build
-    cmake .. -G "Visual Studio 12 2013 Win64"
-    cmake --build . --config RelWithDebInfo --target install
-    ```
-    Or `-G "Visual Studio 14 2015 Win64"`.
-    Or `-G "Visual Studio 16 2019"`.
-* Run the test program: `.\install\bin\Protonect.exe`, or start debugging in Visual Studio.
-* Test OpenNI2 (optional)
-
-    Copy freenect2-openni2.dll, and other dll files (libusb-1.0.dll, glfw.dll, etc.) in `install\bin` to `C:\Program Files\OpenNI2\Tools\OpenNI2\Drivers`. Then run `C:\Program Files\OpenNI\Tools\NiViewer.exe`. Environment variable `LIBFREENECT2_PIPELINE` can be set to `cl`, `cuda`, etc to specify the pipeline.
-
-### Windows / vcpkg
-
-You can download and install libfreenect2 using the [vcpkg](https://github.com/Microsoft/vcpkg) dependency manager:
+```bash
+git clone --branch modernization/portable-kinect-v2 https://github.com/jn90z/libfreenect2.git
+cd libfreenect2
 ```
-git clone https://github.com/Microsoft/vcpkg.git
-cd vcpkg
-./vcpkg integrate install
-vcpkg install libfreenect2
+
+### Windows x64
+
+Install [Visual Studio 2022 / Build Tools](https://visualstudio.microsoft.com/downloads/) with Desktop development with C++, [CMake](https://cmake.org/download/), Git and [vcpkg](https://github.com/microsoft/vcpkg). Bootstrap vcpkg according to its documentation and set its location.
+
+PowerShell, from the repository root:
+
+```powershell
+# Set this to the location of your bootstrapped vcpkg installation.
+$env:VCPKG_ROOT = 'C:\vcpkg'
+$vcpkg = Join-Path $env:VCPKG_ROOT 'vcpkg.exe'
+
+& $vcpkg install libusb:x64-windows 'libjpeg-turbo[turbojpeg]:x64-windows' glfw3:x64-windows
+if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
+
+$prefix = Join-Path $env:VCPKG_ROOT 'installed/x64-windows'
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$prefix" -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF -DENABLE_OPENCL=OFF -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
+
+cmake --build build --config Release --parallel
+$env:PATH = "$prefix/bin;$env:PATH"
+ctest --test-dir build -C Release --output-on-failure
+
+cmake --install build --config Release --prefix "$PWD/stage"
+Copy-Item "$prefix/bin/*.dll" stage/bin/ -Force
+.\stage\bin\KinectV2Viewer.exe
 ```
-The libfreenect2 port in vcpkg is kept up to date by Microsoft team members and community contributors. If the version is out of date, please [create an issue or pull request](https://github.com/Microsoft/vcpkg) on the vcpkg repository.
 
-### MacOS
+The last commands create a local runtime directory. For a redistributable ZIP with dependency notices, the build-information manifest and smoke tests, use the [CI packaging workflow](.github/workflows/modern-build.yml). The source build does not use vcpkg's separate upstream libfreenect2 port; it builds this fork using vcpkg-provided dependencies.
 
-Use your favorite package managers (brew, ports, etc.) to install most if not all dependencies:
+### Linux (Ubuntu 24.04)
 
-* Make sure these build tools are available: wget, git, cmake, pkg-config. Xcode may provide some of them. Install the rest via package managers.
-* Download libfreenect2 source
-    ```
-    git clone https://github.com/OpenKinect/libfreenect2.git
-    cd libfreenect2
-    ```
-* Install dependencies: libusb, GLFW
-    ```
-    brew update
-    brew install libusb
-    brew install glfw3
-    ```
-* Install TurboJPEG (optional)
-    ```
-    brew install jpeg-turbo
-    ```
-* Install CUDA (optional): TODO
-* Install OpenNI2 (optional)
-    ```
-    brew tap brewsci/science
-    brew install openni2
-    export OPENNI2_REDIST=/usr/local/lib/ni2
-    export OPENNI2_INCLUDE=/usr/local/include/ni2
-    ```
-* Build
-    ```
-    mkdir build && cd build
-    cmake ..
-    make
-    make install
-    ```
-* Run the test program: `./bin/Protonect`
-* Test OpenNI2. `make install-openni2` (may need sudo), then run `NiViewer`. Environment variable `LIBFREENECT2_PIPELINE` can be set to `cl`, `cuda`, etc to specify the pipeline.
+The shared driver and command-line/reference viewer are built on Linux. The native Win32 application is Windows-only.
 
-### Linux
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential cmake libusb-1.0-0-dev libturbojpeg0-dev libglfw3-dev libgl1-mesa-dev ninja-build
 
-Note: Ubuntu 12.04 is too old to support. Debian jessie may also be too old, and Debian stretch is implied in the following.
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF -DENABLE_OPENCL=OFF -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+sudo cp platform/linux/udev/90-kinect2.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
 
-* Download libfreenect2 source
-    ```
-    git clone https://github.com/OpenKinect/libfreenect2.git
-    cd libfreenect2
-    ```
-* (Ubuntu 14.04 only) Download upgrade deb files
-    ```
-    cd depends; ./download_debs_trusty.sh
-    ```
-* Install build tools
-    ```
-    sudo apt-get install build-essential cmake pkg-config
-    ```
-* Install libusb. The version must be >= 1.0.20.
-    1. (Ubuntu 14.04 only) `sudo dpkg -i debs/libusb*deb`
-    2. (Other) `sudo apt-get install libusb-1.0-0-dev`
-* Install TurboJPEG
-    1. (Ubuntu 14.04 to 16.04) `sudo apt-get install libturbojpeg libjpeg-turbo8-dev`
-    2. (Debian/Ubuntu 17.10 and newer) `sudo apt-get install libturbojpeg0-dev`
-* Install OpenGL
-    1. (Ubuntu 14.04 only) `sudo dpkg -i debs/libglfw3*deb; sudo apt-get install -f`
-    2. (Odroid XU4) OpenGL 3.1 is not supported on this platform. Use `cmake -DENABLE_OPENGL=OFF` later.
-    3. (Other) `sudo apt-get install libglfw3-dev`
-* Install OpenCL (optional)
-    - Intel GPU
-        1. (Ubuntu 14.04 only) `sudo apt-add-repository ppa:floe/beignet; sudo apt-get update; sudo apt-get install beignet-dev; sudo dpkg -i debs/ocl-icd*deb`
-        2. (Other) `sudo apt-get install beignet-dev`
-        3. For older kernels, `# echo 0 >/sys/module/i915/parameters/enable_cmd_parser` is needed. See more known issues at https://www.freedesktop.org/wiki/Software/Beignet/.
-    - AMD GPU: Install the latest version of the AMD Catalyst drivers from https://support.amd.com and `apt-get install opencl-headers`.
-    - Mali GPU (e.g. Odroid XU4): (with root) `mkdir -p /etc/OpenCL/vendors; echo /usr/lib/arm-linux-gnueabihf/mali-egl/libmali.so >/etc/OpenCL/vendors/mali.icd; apt-get install opencl-headers`.
-    - Verify: You can install `clinfo` to verify if you have correctly set up the OpenCL stack.
-* Install CUDA (optional, Nvidia only):
-    - (Ubuntu 14.04 only) Download `cuda-repo-ubuntu1404...*.deb` ("deb (network)") from Nvidia website, follow their installation instructions, including `apt-get install cuda` which installs Nvidia graphics driver.
-    - (Jetson TK1) It is preloaded.
-    - (Nvidia/Intel dual GPUs) After `apt-get install cuda`, use `sudo prime-select intel` to use Intel GPU for desktop.
-    - (Other) Follow Nvidia website's instructions. You must install the samples package.
-* Install VAAPI (optional, Intel only)
-    1. (Ubuntu 14.04 only) `sudo dpkg -i debs/{libva,i965}*deb; sudo apt-get install -f`
-    2. (Other) `sudo apt-get install libva-dev libjpeg-dev`
-    3. Linux kernels 4.1 to 4.3 have performance regression. Use 4.0 and earlier or 4.4 and later (Though Ubuntu kernel 4.2.0-28.33~14.04.1 has backported the fix).
-* Install OpenNI2 (optional)
-    1. (Ubuntu 14.04 only) `sudo apt-add-repository ppa:deb-rob/ros-trusty && sudo apt-get update` (You don't need this if you have ROS repos), then `sudo apt-get install libopenni2-dev`
-    2. (Other) `sudo apt-get install libopenni2-dev`
-* Build (if you have run `cd depends` previously, `cd ..` back to the libfreenect2 root directory first.)
-    ```
-    mkdir build && cd build
-    cmake .. -DCMAKE_INSTALL_PREFIX=$HOME/freenect2
-    make
-    make install
-    ```
-    You need to specify `cmake -Dfreenect2_DIR=$HOME/freenect2/lib/cmake/freenect2` for CMake based third-party application to find libfreenect2.
-* Set up udev rules for device access: `sudo cp ../platform/linux/udev/90-kinect2.rules /etc/udev/rules.d/`, then replug the Kinect.
-* Run the test program: `./bin/Protonect`
-* Run OpenNI2 test (optional): `sudo apt-get install openni2-utils && sudo make install-openni2 && NiViewer2`. Environment variable `LIBFREENECT2_PIPELINE` can be set to `cl`, `cuda`, etc to specify the pipeline.
+Reconnect the Kinect after installing the device-access rule. Run `./build/bin/Protonect` (or pass `cpu` to select CPU decoding). macOS and legacy platforms are not currently part of this branch's test matrix.
+
+### Pipeline and diagnostics
+
+```powershell
+.\Protonect.exe --list-pipelines
+.\Protonect.exe --help
+.\Protonect.exe cpu
+```
+
+The pipeline list indicates compiled support, not GPU readiness. Explicitly selecting an unavailable backend reports an error. The native viewer intentionally avoids OpenGL worker initialization; optional GPU backends need real equipment validation.
+
+### GitHub Actions
+
+- Install dependencies with vcpkg (Windows) or apt (Linux).
+- Configure modern CMake, compile and run hardware-independent regression tests.
+- Install the Windows build into a staging directory, collect runtime and dependency libraries and notices.
+- Run executable smoke tests with the vcpkg/build paths removed.
+- Publish a compressed portable artifact with a manifest and dependency inventory.
+
+The build runner already has Windows system components; successful smoke tests are not a substitute for testing on a clean PC with a physical sensor.
+
+## Troubleshooting
+
+- **No sensor:** check adapter power, USB 3 connection, driver and whether another application has claimed the device.
+- **DLL errors:** extract the complete ZIP, keeping DLLs beside the executables. Do not download random DLLs from third-party DLL websites.
+- **GPU errors:** select CPU; check `Protonect --list-pipelines` for the compiled capabilities.
+- **Timeouts or disconnects:** stop capture, reconnect the sensor and refresh. Automatic reconnect is not yet implemented.
+
+For issues include the branch/commit, artifact or build ID, Windows/Linux version, USB controller, device/driver configuration, selected backend and diagnostics. See the [upstream troubleshooting wiki](https://github.com/OpenKinect/libfreenect2/wiki/Troubleshooting) for protocol and hardware background.
+
+## Source organization
+
+| Path | Purpose |
+|---|---|
+| `include/libfreenect2/` | Public driver API |
+| `src/` | USB, decoding, frame handling and registration |
+| `examples/KinectV2Viewer.cpp` | Native Windows application |
+| `examples/Protonect.cpp` | Reference viewer / diagnostic utility |
+| `tests/` | Hardware-independent regression tests |
+| `doc/modernization-audit.md` | Related-fork audit and integration decisions |
+| `.github/workflows/modern-build.yml` | Build, test and portable packaging |
+
+## Maintenance, credits and licensing
+
+This modernization branch is maintained by **Joseph Niksa ([@jn90z](https://github.com/jn90z))**. The original driver and reference application originate from the OpenKinect project. This branch is not an official Microsoft or OpenKinect release.
+
+Original author attribution, source notices and license texts remain in [CREDITS.md](CREDITS.md), [CONTRIB](CONTRIB), [APACHE20](APACHE20) and [GPL2](GPL2). The original dual-license terms (Apache 2.0 or GPL 2.0, as applicable to the source) are unchanged. Bundled third-party libraries and Microsoft runtime components retain their respective notices and terms.
+
+See [credits and provenance](CREDITS.md) for the original project, academic citations, libfreenect2-metal, and related work. See the [modernization audit](doc/modernization-audit.md) for the integration approach.

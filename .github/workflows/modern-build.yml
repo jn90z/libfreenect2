@@ -48,9 +48,39 @@ jobs:
           foreach ($dll in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
             if (!(Test-Path "portable/$dll")) { throw "Missing app-local runtime: $dll" }
           }
+          $share = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/share"
+          # Include notices for transitive dependencies as well as direct ports.
           foreach ($port in @('libusb','libjpeg-turbo','glfw3')) {
-            Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/share/$port/copyright" "portable/licenses/$port.txt"
+            if (!(Test-Path "$share/$port/copyright")) { throw "Missing dependency notice: $port" }
           }
+          New-Item -ItemType Directory -Force portable/licenses/vcpkg | Out-Null
+          foreach ($port in Get-ChildItem -Path $share -Directory) {
+            $copyright = Join-Path $port.FullName 'copyright'
+            if (Test-Path -LiteralPath $copyright -PathType Leaf) {
+              Copy-Item -LiteralPath $copyright -Destination "portable/licenses/vcpkg/$($port.Name).txt"
+            }
+          }
+          foreach ($file in @('KinectV2Viewer.exe','Protonect.exe','freenect2.dll','libusb-1.0.dll','turbojpeg.dll','glfw3.dll')) {
+            if (!(Test-Path "portable/$file" -PathType Leaf)) { throw "Missing portable binary: $file" }
+          }
+          & vcpkg list | Out-File portable/dependency-versions.txt -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root = (Resolve-Path portable).Path
+          $files = @(Get-ChildItem -LiteralPath $root -File -Recurse | Sort-Object FullName | ForEach-Object {
+            [ordered]@{
+              path = [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\','/')
+              bytes = $_.Length
+              sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          })
+          [ordered]@{
+            schema = 1
+            commit = $env:GITHUB_SHA
+            configuration = 'Release'
+            architecture = 'x64'
+            files = $files
+          } | ConvertTo-Json -Depth 5 | Set-Content portable/PACKAGE-MANIFEST.json -Encoding utf8
+          Write-Host "Portable payload bytes (before manifest): $(($files | Measure-Object -Property bytes -Sum).Sum)"
           # Smoke-test against the extracted directory without build/vcpkg paths.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           & ./portable/Protonect.exe --list-pipelines

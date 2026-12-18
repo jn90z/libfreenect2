@@ -1,5 +1,7 @@
 # Kinect v2 portable preview (Windows x64)
 
+Maintainer: Joseph Niksa ([@jn90z](https://github.com/jn90z)).
+
 ## Run
 
 1. Extract the entire ZIP to a writable folder. Keep the executable and DLLs together.
@@ -13,7 +15,9 @@ The viewer offers CPU and any compiled OpenCL/CUDA depth backends. A selected ba
 
 ## Portability
 
-No application installer is required. Library dependencies and the app-local Microsoft Visual C++ redistributable DLLs are provided alongside the executables. Microsoft runtime components are separately licensed under Microsoft's redistributable terms. The package does not install or alter USB drivers. USB driver setup may require administrator privileges. Windows provides the Universal CRT on supported modern systems.
+No application installer is required. Library dependencies and the app-local Microsoft Visual C++ redistributable DLLs are provided alongside the executables. No DLL downloader, Visual Studio, vcpkg, Python, or separate .NET runtime installation is required to run this native application. Keep all files together. A verified earlier ZIP is 1,560,131 bytes compressed and 4,192,041 bytes extracted; exact sizes vary by build. The package inventory and SHA-256 hashes are in `PACKAGE-MANIFEST.json` (excluding the manifest itself), and vcpkg versions are in `dependency-versions.txt`. Microsoft runtime components are separately licensed under Microsoft's redistributable terms. The package does not install or alter USB drivers. USB driver setup may require administrator privileges. Windows provides the Universal CRT on supported modern systems.
+
+See [the repository README](https://github.com/jn90z/libfreenect2/blob/modernization/portable-kinect-v2/README.md) for USB driver setup and source-build instructions.
 
 This is a development preview: CI verifies compilation, hardware-independent tests and executable loading, but physical Kinect v2 and clean-system testing remain pending.
 
