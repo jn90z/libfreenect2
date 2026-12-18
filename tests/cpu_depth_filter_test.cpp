@@ -16,6 +16,34 @@ int main(int argc, char **argv)
 {
   using namespace libfreenect2;
   const std::string backend = argc > 1 ? argv[1] : "cpu";
+  if (argc > 2 && std::string(argv[2]) == "--expect-unavailable")
+  {
+    // A missing display must not exit the process or start parser threads.
+    for (int i = 0; i < 2; ++i)
+    {
+      std::unique_ptr<PacketPipeline> unavailable(createPacketPipeline(backend));
+      if (!unavailable || unavailable->good() ||
+          unavailable->getRgbPacketParser() || unavailable->getIrPacketParser())
+      {
+        std::cerr << "Expected a safely unavailable backend: " << backend << '\n';
+        return 7;
+      }
+    }
+    std::unique_ptr<PacketPipeline> cpu(createPacketPipeline("cpu"));
+    if (!cpu || !cpu->good()) return 8;
+    std::cout << "Unavailable backend safely rejected; CPU remains usable\n";
+    return 0;
+  }
+  if (argc > 2 && std::string(argv[2]) == "--lifecycle")
+  {
+    for (int i = 0; i < 3; ++i)
+    {
+      std::unique_ptr<PacketPipeline> pipeline(createPacketPipeline(backend));
+      if (!pipeline || !pipeline->good()) return 9;
+    }
+    std::cout << "Repeated backend construction and destruction passed\n";
+    return 0;
+  }
   SyncMultiFrameListener listener(Frame::Ir | Frame::Depth);
   std::unique_ptr<PacketPipeline> pipeline(createPacketPipeline(backend));
   if (!pipeline || !pipeline->good())

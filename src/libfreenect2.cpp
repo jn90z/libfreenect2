@@ -1145,46 +1145,27 @@ bool Freenect2DeviceImpl::close()
   return true;
 }
 
-PacketPipeline *createPacketPipelineByName(std::string name)
-{
-#if defined(LIBFREENECT2_WITH_OPENGL_SUPPORT)
-  if (name == "gl")
-    return new OpenGLPacketPipeline();
-#endif
-#if defined(LIBFREENECT2_WITH_CUDA_SUPPORT)
-  if (name == "cuda")
-    return new CudaPacketPipeline();
-#endif
-#if defined(LIBFREENECT2_WITH_OPENCL_SUPPORT)
-  if (name == "cl")
-    return new OpenCLPacketPipeline();
-#endif
-  if (name == "cpu")
-    return new CpuPacketPipeline();
-  return NULL;
-}
-
 PacketPipeline *createDefaultPacketPipeline()
 {
   const char *pipeline_env = std::getenv("LIBFREENECT2_PIPELINE");
   if (pipeline_env)
   {
-    PacketPipeline *pipeline = createPacketPipelineByName(pipeline_env);
-    if (pipeline)
+    PacketPipeline *pipeline = createPacketPipeline(pipeline_env);
+    if (pipeline && pipeline->good())
       return pipeline;
-    else
-      LOG_WARNING << "`" << pipeline_env << "' pipeline is not available.";
+    delete pipeline;
+    LOG_WARNING << "`" << pipeline_env << "' pipeline is not available; trying defaults.";
   }
 
-#if defined(LIBFREENECT2_WITH_OPENGL_SUPPORT)
-  return new OpenGLPacketPipeline();
-#elif defined(LIBFREENECT2_WITH_CUDA_SUPPORT)
-  return new CudaPacketPipeline();
-#elif defined(LIBFREENECT2_WITH_OPENCL_SUPPORT)
-  return new OpenCLPacketPipeline();
-#else
-  return new CpuPacketPipeline();
-#endif
+  // Preserve the historical preference order, but only return a usable backend.
+  for (const char *name : {"gl", "cuda", "cl", "cpu"})
+  {
+    PacketPipeline *pipeline = createPacketPipeline(name);
+    if (pipeline && pipeline->good()) return pipeline;
+    if (pipeline) LOG_WARNING << "Pipeline initialization failed: " << name;
+    delete pipeline;
+  }
+  return nullptr;
 }
 
 Freenect2::Freenect2(void *usb_context) :
@@ -1230,6 +1211,12 @@ Freenect2Device *Freenect2::openDevice(int idx, const PacketPipeline *pipeline)
 
 Freenect2Device *Freenect2Impl::openDevice(int idx, const PacketPipeline *pipeline, bool attempting_reset)
 {
+  if (!pipeline || !pipeline->good())
+  {
+    LOG_ERROR << "Cannot open device with an unavailable packet pipeline";
+    delete pipeline;
+    return nullptr;
+  }
   int num_devices = getNumDevices();
   Freenect2DeviceImpl *device = 0;
 
@@ -1314,6 +1301,7 @@ Freenect2Device *Freenect2Impl::openDevice(int idx, const PacketPipeline *pipeli
     else if(r != LIBUSB_SUCCESS)
     {
       LOG_ERROR << "failed to reset Kinect v2: " << PrintBusAndDevice(dev.dev, r);
+      libusb_close(dev_handle);
       delete pipeline;
 
       return device;
@@ -1698,6 +1686,12 @@ Freenect2Device *Freenect2Replay::openDevice(const std::vector<std::string>& fra
 
 Freenect2Device *Freenect2ReplayImpl::openDevice(const std::vector<std::string>& frame_filenames, const PacketPipeline *pipeline)
 {
+  if (!pipeline || !pipeline->good())
+  {
+    LOG_ERROR << "Cannot open replay with an unavailable packet pipeline";
+    delete pipeline;
+    return nullptr;
+  }
   Freenect2ReplayDevice *device = new Freenect2ReplayDevice(this, frame_filenames, pipeline);
   addDevice(device);
 

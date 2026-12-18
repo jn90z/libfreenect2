@@ -37,6 +37,8 @@
 #include <string>
 #include <map>
 #include <cstdlib>
+#include <memory>
+#include <stdexcept>
 
 #include <stdint.h>
 
@@ -135,8 +137,11 @@ struct ShaderProgram : public WithOpenGLBindings
     if (is_mesa_checked)
       return;
     is_mesa_checked = true;
-    std::string ren((const char*)glGetString(GL_RENDERER));
-    std::string ver((const char*)glGetString(GL_VERSION));
+    const auto *renderer = glGetString(GL_RENDERER);
+    const auto *version = glGetString(GL_VERSION);
+    if (!renderer || !version) throw std::runtime_error("OpenGL context is not current");
+    std::string ren(reinterpret_cast<const char *>(renderer));
+    std::string ver(reinterpret_cast<const char *>(version));
     if (ren.find("Mesa DRI Intel") == 0)
     {
       size_t mesa_pos = ver.rfind("Mesa ");
@@ -187,6 +192,7 @@ struct ShaderProgram : public WithOpenGLBindings
       gl()->glGetShaderInfoLog(vertex_shader, sizeof(error_buffer), NULL, error_buffer);
 
       LOG_ERROR << "failed to compile vertex shader!" << std::endl << error_buffer;
+      throw std::runtime_error("OpenGL vertex shader compilation failed");
     }
 
     gl()->glCompileShader(fragment_shader);
@@ -197,6 +203,7 @@ struct ShaderProgram : public WithOpenGLBindings
       gl()->glGetShaderInfoLog(fragment_shader, sizeof(error_buffer), NULL, error_buffer);
 
       LOG_ERROR << "failed to compile fragment shader!" << std::endl << error_buffer;
+      throw std::runtime_error("OpenGL fragment shader compilation failed");
     }
 
     program = gl()->glCreateProgram();
@@ -216,8 +223,17 @@ struct ShaderProgram : public WithOpenGLBindings
     {
       gl()->glGetProgramInfoLog(program, sizeof(error_buffer), NULL, error_buffer);
       LOG_ERROR << "failed to link shader program!" << std::endl << error_buffer;
+      throw std::runtime_error("OpenGL shader link failed");
     }
     CHECKGL();
+  }
+
+  void release()
+  {
+    if (program) gl()->glDeleteProgram(program);
+    if (vertex_shader) gl()->glDeleteShader(vertex_shader);
+    if (fragment_shader) gl()->glDeleteShader(fragment_shader);
+    program = vertex_shader = fragment_shader = 0;
   }
 
   GLint getAttributeLocation(const std::string& name)
@@ -305,6 +321,12 @@ public:
     delete[] data;
   }
 
+  void release()
+  {
+    if (texture) glDeleteTextures(1, &texture);
+    texture = 0;
+  }
+
   void bindToUnit(GLenum unit)
   {
     gl()->glActiveTexture(unit);
@@ -322,7 +344,7 @@ public:
     if (new_width > (size_t)max_size || new_height > (size_t)max_size)
     {
       LOG_ERROR << "GL_MAX_RECTANGLE_TEXTURE_SIZE is too small: " << max_size;
-      exit(-1);
+      throw std::runtime_error("Insufficient OpenGL texture dimensions");
     }
 
     width = new_width;
@@ -450,11 +472,17 @@ public:
 
   virtual ~OpenGLDepthPacketProcessorImpl()
   {
-    if(gl() != 0)
+    if(gl() != nullptr)
     {
+      // Shared objects outlive a shared GLFW context unless explicitly freed.
+      {
+        ChangeCurrentOpenGLContext ctx(opengl_context_ptr);
+        if (glfwGetCurrentContext() == opengl_context_ptr) deinitialize();
+      }
       delete gl();
-      gl(0);
+      gl(nullptr);
     }
+    if (glfwGetCurrentContext() == opengl_context_ptr) glfwMakeContextCurrent(nullptr);
     glfwDestroyWindow(opengl_context_ptr);
     opengl_context_ptr = 0;
   }
@@ -507,7 +535,7 @@ public:
     if (status != GL_FRAMEBUFFER_COMPLETE)
     {
       LOG_ERROR << "incomplete FBO " << status;
-      exit(-1);
+      throw std::runtime_error("Incomplete OpenGL framebuffer");
     }
     CHECKGL();
   }
@@ -515,7 +543,9 @@ public:
   void initialize()
   {
     ChangeCurrentOpenGLContext ctx(opengl_context_ptr);
-    
+    if (glfwGetCurrentContext() != opengl_context_ptr)
+      throw std::runtime_error("Unable to make OpenGL context current");
+
     int major = glfwGetWindowAttrib(opengl_context_ptr, GLFW_CONTEXT_VERSION_MAJOR);
     int minor = glfwGetWindowAttrib(opengl_context_ptr, GLFW_CONTEXT_VERSION_MINOR);
 
@@ -523,12 +553,48 @@ public:
         LOG_ERROR << "OpenGL version 3.1 not supported.";
         LOG_ERROR << "Your version is " << major << "." << minor;
         LOG_ERROR << "Try updating your graphics driver.";
-        exit(-1);
+        throw std::runtime_error("OpenGL 3.1 required");
     }
 
-    OpenGLBindings *b = new OpenGLBindings();
-    flextInit(b);
-    gl(b);
+    auto b = std::make_unique<OpenGLBindings>();
+    flextInit(b.get());
+    // Do not dereference a missing driver entry point.
+    if (!b->glCreateShader ||
+        !b->glShaderSource ||
+        !b->glCompileShader ||
+        !b->glGetShaderiv ||
+        !b->glGetShaderInfoLog ||
+        !b->glCreateProgram ||
+        !b->glAttachShader ||
+        !b->glBindFragDataLocation ||
+        !b->glLinkProgram ||
+        !b->glGetProgramiv ||
+        !b->glGetProgramInfoLog ||
+        !b->glDeleteProgram ||
+        !b->glDeleteShader ||
+        !b->glGetAttribLocation ||
+        !b->glGetUniformLocation ||
+        !b->glUniform1i ||
+        !b->glUniform1f ||
+        !b->glUniform3fv ||
+        !b->glUniformMatrix3fv ||
+        !b->glUseProgram ||
+        !b->glActiveTexture ||
+        !b->glCheckFramebufferStatus ||
+        !b->glGenFramebuffers ||
+        !b->glBindFramebuffer ||
+        !b->glDrawBuffers ||
+        !b->glFramebufferTexture2D ||
+        !b->glGenBuffers ||
+        !b->glGenVertexArrays ||
+        !b->glBindVertexArray ||
+        !b->glBindBuffer ||
+        !b->glBufferData ||
+        !b->glVertexAttribPointer ||
+        !b->glEnableVertexAttribArray ||
+        !b->glDeleteFramebuffers || !b->glDeleteBuffers || !b->glDeleteVertexArrays)
+      throw std::runtime_error("Required OpenGL functions unavailable");
+    gl(b.release());
 
     input_data.allocate(352, 424 * 9);
 
@@ -653,10 +719,12 @@ public:
     gl()->glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
 
     GLint position_attr = stage1.getAttributeLocation("InputPosition");
+    if (position_attr < 0) throw std::runtime_error("Missing OpenGL position attribute");
     gl()->glVertexAttribPointer(position_attr, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (GLvoid*)0);
     gl()->glEnableVertexAttribArray(position_attr);
 
     GLint texcoord_attr = stage1.getAttributeLocation("InputTexCoord");
+    if (texcoord_attr < 0) throw std::runtime_error("Missing OpenGL texture-coordinate attribute");
     gl()->glVertexAttribPointer(texcoord_attr, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (GLvoid*)(2 * sizeof(float)));
     gl()->glEnableVertexAttribArray(texcoord_attr);
     CHECKGL();
@@ -664,6 +732,21 @@ public:
 
   void deinitialize()
   {
+    gl()->glUseProgram(0);
+    stage1.release(); filter1.release(); stage2.release(); filter2.release(); debug.release();
+    const GLuint framebuffers[] = {stage1_framebuffer, filter1_framebuffer, stage2_framebuffer, filter2_framebuffer};
+    gl()->glDeleteFramebuffers(4, framebuffers);
+    gl()->glDeleteBuffers(1, &square_vbo);
+    gl()->glDeleteVertexArrays(1, &square_vao);
+    lut11to16.release();
+    for (auto &table : p0table) table.release();
+    x_table.release(); z_table.release(); input_data.release();
+    stage1_debug.release(); stage1_infrared.release();
+    for (auto &texture : stage1_data) texture.release();
+    for (auto &texture : filter1_data) texture.release();
+    filter1_max_edge_test.release(); filter1_debug.release();
+    stage2_debug.release(); stage2_depth.release(); stage2_depth_and_ir_sum.release();
+    filter2_debug.release(); filter2_depth.release();
   }
 
   void updateShaderParametersForProgram(ShaderProgram &program)
@@ -851,7 +934,7 @@ public:
   }
 };
 
-OpenGLDepthPacketProcessor::OpenGLDepthPacketProcessor(void *parent_opengl_context_ptr, bool debug)
+OpenGLDepthPacketProcessor::OpenGLDepthPacketProcessor(void *parent_opengl_context_ptr, bool debug) : impl_(nullptr)
 {
   GLFWwindow* parent_window = (GLFWwindow *)parent_opengl_context_ptr;
 
@@ -863,7 +946,7 @@ OpenGLDepthPacketProcessor::OpenGLDepthPacketProcessor(void *parent_opengl_conte
   if (glfwInit() == GL_FALSE)
   {
       LOG_ERROR << "Failed to initialize GLFW.";
-      exit(-1);
+      return;
   }
   
   // setup context
@@ -884,11 +967,22 @@ OpenGLDepthPacketProcessor::OpenGLDepthPacketProcessor(void *parent_opengl_conte
   if (window == NULL)
   {
       LOG_ERROR << "Failed to create opengl window.";
-      exit(-1);
+      return;
   }
 
-  impl_ = new OpenGLDepthPacketProcessorImpl(window, debug);
-  impl_->initialize();
+  // Transfer the window to the implementation only after construction succeeds.
+  std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window_guard(window, glfwDestroyWindow);
+  try
+  {
+    auto impl = std::make_unique<OpenGLDepthPacketProcessorImpl>(window, debug);
+    window_guard.release();
+    impl->initialize();
+    impl_ = impl.release();
+  }
+  catch (const std::exception &ex)
+  {
+    LOG_ERROR << "OpenGL initialization failed: " << ex.what();
+  }
 }
 
 OpenGLDepthPacketProcessor::~OpenGLDepthPacketProcessor()
@@ -897,9 +991,15 @@ OpenGLDepthPacketProcessor::~OpenGLDepthPacketProcessor()
 }
 
 
+bool OpenGLDepthPacketProcessor::good()
+{
+  return impl_ != nullptr;
+}
+
 void OpenGLDepthPacketProcessor::setConfiguration(const libfreenect2::DepthPacketProcessor::Config &config)
 {
   DepthPacketProcessor::setConfiguration(config);
+  if (!impl_) return;
   impl_->config = config;
 
   impl_->params.min_depth = impl_->config.MinDepth * 1000.0f;
@@ -910,6 +1010,7 @@ void OpenGLDepthPacketProcessor::setConfiguration(const libfreenect2::DepthPacke
 
 void OpenGLDepthPacketProcessor::loadP0TablesFromCommandResponse(unsigned char* buffer, size_t buffer_length)
 {
+  if (!impl_) return;
   auto p0table = libfreenect2::protocol::decodeP0Tables(buffer, buffer_length);
   if (!p0table)
   {
@@ -918,6 +1019,7 @@ void OpenGLDepthPacketProcessor::loadP0TablesFromCommandResponse(unsigned char* 
   }
 
   ChangeCurrentOpenGLContext ctx(impl_->opengl_context_ptr);
+  if (glfwGetCurrentContext() != impl_->opengl_context_ptr) return;
   const size_t n = 512 * 424;
   impl_->p0table[0].allocate(512, 424);
   std::copy(reinterpret_cast<unsigned char*>(p0table->p0table0), reinterpret_cast<unsigned char*>(p0table->p0table0 + n), impl_->p0table[0].data);
@@ -938,7 +1040,9 @@ void OpenGLDepthPacketProcessor::loadP0TablesFromCommandResponse(unsigned char* 
 
 void OpenGLDepthPacketProcessor::loadXZTables(const float *xtable, const float *ztable)
 {
+  if (!impl_ || !xtable || !ztable) return;
   ChangeCurrentOpenGLContext ctx(impl_->opengl_context_ptr);
+  if (glfwGetCurrentContext() != impl_->opengl_context_ptr) return;
 
   impl_->x_table.allocate(512, 424);
   std::copy(xtable, xtable + TABLE_SIZE, (float *)impl_->x_table.data);
@@ -951,7 +1055,9 @@ void OpenGLDepthPacketProcessor::loadXZTables(const float *xtable, const float *
 
 void OpenGLDepthPacketProcessor::loadLookupTable(const short *lut)
 {
+  if (!impl_ || !lut) return;
   ChangeCurrentOpenGLContext ctx(impl_->opengl_context_ptr);
+  if (glfwGetCurrentContext() != impl_->opengl_context_ptr) return;
 
   impl_->lut11to16.allocate(2048, 1);
   std::copy(lut, lut + LUT_SIZE, (short *)impl_->lut11to16.data);
@@ -960,13 +1066,15 @@ void OpenGLDepthPacketProcessor::loadLookupTable(const short *lut)
 
 void OpenGLDepthPacketProcessor::process(const DepthPacket &packet)
 {
-  if (!listener_)
+  if (!impl_ || !listener_ || !packet.buffer ||
+      packet.buffer_length != 512u * 424u * 11u / 8u * 10u)
     return;
+  // Leave no context bound to the decoding thread after processing.
+  ChangeCurrentOpenGLContext ctx(impl_->opengl_context_ptr);
+  if (glfwGetCurrentContext() != impl_->opengl_context_ptr) return;
   Frame *ir = 0, *depth = 0;
 
   impl_->startTiming();
-
-  glfwMakeContextCurrent(impl_->opengl_context_ptr);
 
   std::copy(packet.buffer, packet.buffer + packet.buffer_length/10*9, impl_->input_data.data);
   impl_->input_data.upload();

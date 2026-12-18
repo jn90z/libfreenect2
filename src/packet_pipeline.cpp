@@ -32,6 +32,7 @@
 #include <libfreenect2/rgb_packet_stream_parser.h>
 #include <libfreenect2/depth_packet_stream_parser.h>
 #include <libfreenect2/protocol/response.h>
+#include <memory>
 
 namespace libfreenect2
 {
@@ -64,25 +65,27 @@ static RgbPacketProcessor *getDefaultRgbPacketProcessor()
 class PacketPipelineComponents
 {
 public:
-  RgbPacketStreamParser *rgb_parser_;
-  DepthPacketStreamParser *depth_parser_;
+  RgbPacketStreamParser *rgb_parser_ = nullptr;
+  DepthPacketStreamParser *depth_parser_ = nullptr;
 
-  RgbPacketProcessor *rgb_processor_;
-  BaseRgbPacketProcessor *async_rgb_processor_;
-  DepthPacketProcessor *depth_processor_;
-  BaseDepthPacketProcessor *async_depth_processor_;
+  RgbPacketProcessor *rgb_processor_ = nullptr;
+  BaseRgbPacketProcessor *async_rgb_processor_ = nullptr;
+  DepthPacketProcessor *depth_processor_ = nullptr;
+  BaseDepthPacketProcessor *async_depth_processor_ = nullptr;
 
   ~PacketPipelineComponents();
-  void initialize(RgbPacketProcessor *rgb, DepthPacketProcessor *depth);
+  void initialize(std::unique_ptr<RgbPacketProcessor> rgb, std::unique_ptr<DepthPacketProcessor> depth);
 };
 
-void PacketPipelineComponents::initialize(RgbPacketProcessor *rgb, DepthPacketProcessor *depth)
+void PacketPipelineComponents::initialize(std::unique_ptr<RgbPacketProcessor> rgb, std::unique_ptr<DepthPacketProcessor> depth)
 {
+  // Take ownership before any potentially failing parser or thread allocation.
+  rgb_processor_ = rgb.release();
+  depth_processor_ = depth.release();
+  if (!rgb_processor_ || !depth_processor_ || !rgb_processor_->good() || !depth_processor_->good())
+    return;
   rgb_parser_ = new RgbPacketStreamParser();
   depth_parser_ = new DepthPacketStreamParser();
-
-  rgb_processor_ = rgb;
-  depth_processor_ = depth;
 
   async_rgb_processor_ = new AsyncPacketProcessor<RgbPacket>(rgb_processor_);
   async_depth_processor_ = new AsyncPacketProcessor<DepthPacket>(depth_processor_);
@@ -111,7 +114,8 @@ PacketPipeline::~PacketPipeline()
 
 bool PacketPipeline::good() const
 {
-  return comp_->rgb_processor_ && comp_->depth_processor_ &&
+  return comp_->rgb_parser_ && comp_->depth_parser_ &&
+         comp_->rgb_processor_ && comp_->depth_processor_ &&
          comp_->rgb_processor_->good() && comp_->depth_processor_->good();
 }
 
@@ -174,7 +178,7 @@ DepthPacketProcessor *PacketPipeline::getDepthPacketProcessor() const
 
 CpuPacketPipeline::CpuPacketPipeline()
 {
-  comp_->initialize(getDefaultRgbPacketProcessor(), new CpuDepthPacketProcessor());
+  comp_->initialize(std::unique_ptr<RgbPacketProcessor>(getDefaultRgbPacketProcessor()), std::make_unique<CpuDepthPacketProcessor>());
 }
 
 CpuPacketPipeline::~CpuPacketPipeline() { }
@@ -182,7 +186,7 @@ CpuPacketPipeline::~CpuPacketPipeline() { }
 #ifdef LIBFREENECT2_WITH_OPENGL_SUPPORT
 OpenGLPacketPipeline::OpenGLPacketPipeline(void *parent_opengl_context, bool debug) : parent_opengl_context_(parent_opengl_context), debug_(debug)
 {
-  comp_->initialize(getDefaultRgbPacketProcessor(), new OpenGLDepthPacketProcessor(parent_opengl_context_, debug_));
+  comp_->initialize(std::unique_ptr<RgbPacketProcessor>(getDefaultRgbPacketProcessor()), std::make_unique<OpenGLDepthPacketProcessor>(parent_opengl_context_, debug_));
 }
 
 OpenGLPacketPipeline::~OpenGLPacketPipeline() { }
@@ -192,7 +196,7 @@ OpenGLPacketPipeline::~OpenGLPacketPipeline() { }
 #ifdef LIBFREENECT2_WITH_OPENCL_SUPPORT
 OpenCLPacketPipeline::OpenCLPacketPipeline(const int deviceId) : deviceId(deviceId)
 {
-  comp_->initialize(getDefaultRgbPacketProcessor(), new OpenCLDepthPacketProcessor(deviceId));
+  comp_->initialize(std::unique_ptr<RgbPacketProcessor>(getDefaultRgbPacketProcessor()), std::make_unique<OpenCLDepthPacketProcessor>(deviceId));
 }
 
 OpenCLPacketPipeline::~OpenCLPacketPipeline() { }
@@ -200,7 +204,7 @@ OpenCLPacketPipeline::~OpenCLPacketPipeline() { }
 
 OpenCLKdePacketPipeline::OpenCLKdePacketPipeline(const int deviceId) : deviceId(deviceId)
 {
-  comp_->initialize(getDefaultRgbPacketProcessor(), new OpenCLKdeDepthPacketProcessor(deviceId));
+  comp_->initialize(std::unique_ptr<RgbPacketProcessor>(getDefaultRgbPacketProcessor()), std::make_unique<OpenCLKdeDepthPacketProcessor>(deviceId));
 }
 
 OpenCLKdePacketPipeline::~OpenCLKdePacketPipeline() { }
@@ -209,14 +213,14 @@ OpenCLKdePacketPipeline::~OpenCLKdePacketPipeline() { }
 #ifdef LIBFREENECT2_WITH_CUDA_SUPPORT
 CudaPacketPipeline::CudaPacketPipeline(const int deviceId) : deviceId(deviceId)
 {
-  comp_->initialize(getDefaultRgbPacketProcessor(), new CudaDepthPacketProcessor(deviceId));
+  comp_->initialize(std::unique_ptr<RgbPacketProcessor>(getDefaultRgbPacketProcessor()), std::make_unique<CudaDepthPacketProcessor>(deviceId));
 }
 
 CudaKdePacketPipeline::~CudaKdePacketPipeline() { }
 
 CudaKdePacketPipeline::CudaKdePacketPipeline(const int deviceId) : deviceId(deviceId)
 {
-  comp_->initialize(getDefaultRgbPacketProcessor(), new CudaKdeDepthPacketProcessor(deviceId));
+  comp_->initialize(std::unique_ptr<RgbPacketProcessor>(getDefaultRgbPacketProcessor()), std::make_unique<CudaKdeDepthPacketProcessor>(deviceId));
 }
 
 CudaPacketPipeline::~CudaPacketPipeline() { }
@@ -224,9 +228,7 @@ CudaPacketPipeline::~CudaPacketPipeline() { }
 
 DumpPacketPipeline::DumpPacketPipeline()
 {
-  RgbPacketProcessor *rgb = new DumpRgbPacketProcessor();
-  DepthPacketProcessor *depth = new DumpDepthPacketProcessor();
-  comp_->initialize(rgb, depth);
+  comp_->initialize(std::make_unique<DumpRgbPacketProcessor>(), std::make_unique<DumpDepthPacketProcessor>());
 }
 
 DumpPacketPipeline::~DumpPacketPipeline() {}
