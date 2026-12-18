@@ -59,23 +59,30 @@ public:
 
   virtual ~AsyncPacketProcessor()
   {
-    shutdown_ = true;
-    packet_condition_.notify_one();
+    {
+      libfreenect2::lock_guard l(packet_mutex_);
+      shutdown_ = true;
+    }
+    packet_condition_.notify_all();
 
     thread_.join();
   }
 
   virtual bool ready()
   {
-    // try to aquire lock, if we succeed the background thread is waiting on packet_condition_
-    bool locked = packet_mutex_.try_lock();
+    // The worker owns this mutex while processing. An available lock does
+    // not necessarily mean there is no packet queued for the worker yet.
+    if (!packet_mutex_.try_lock())
+      return false;
+    const bool idle = !current_packet_available_ && !shutdown_;
+    packet_mutex_.unlock();
+    return idle;
+  }
 
-    if(locked)
-    {
-      packet_mutex_.unlock();
-    }
-
-    return locked;
+  void waitUntilIdle() override
+  {
+    libfreenect2::unique_lock l(packet_mutex_);
+    packet_condition_.wait(l, [this] { return !current_packet_available_; });
   }
 
   virtual bool good()
@@ -86,11 +93,14 @@ public:
   virtual void process(const PacketT &packet)
   {
     {
-      libfreenect2::lock_guard l(packet_mutex_);
+      libfreenect2::unique_lock l(packet_mutex_);
+      // Normally the single producer calls ready() first. Even if a packet
+      // is already queued, never silently replace its owned buffer.
+      packet_condition_.wait(l, [this] { return !current_packet_available_; });
       current_packet_ = packet;
       current_packet_available_ = true;
     }
-    packet_condition_.notify_one();
+    packet_condition_.notify_all();
   }
 
   virtual void allocateBuffer(PacketT &p, size_t size)
@@ -128,11 +138,13 @@ private:
     this_thread::set_name(processor_->name());
     libfreenect2::unique_lock l(packet_mutex_);
 
-    while(!shutdown_)
+    for (;;)
     {
-      WAIT_CONDITION(packet_condition_, packet_mutex_, l);
+      packet_condition_.wait(l, [this] { return shutdown_ || current_packet_available_; });
+      if (!current_packet_available_)
+        break;
 
-      if(current_packet_available_)
+      // Drain a queued packet even when shutdown was requested.
       {
         // invoke process impl
         if (processor_->good())
@@ -148,6 +160,7 @@ private:
         releaseBuffer(current_packet_);
 
         current_packet_available_ = false;
+        packet_condition_.notify_all();
       }
     }
   }

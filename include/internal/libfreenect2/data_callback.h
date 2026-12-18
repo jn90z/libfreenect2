@@ -44,6 +44,9 @@ public:
    * @param n Size of the new data.
    */
   virtual void onDataReceived(unsigned char *buffer, size_t n) = 0;
+
+  // Called after USB submissions have stopped to drain downstream work.
+  virtual void waitUntilIdle() {}
 };
 
 } // namespace libfreenect2

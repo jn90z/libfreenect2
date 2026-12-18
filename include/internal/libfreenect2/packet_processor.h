@@ -49,6 +49,7 @@ public:
    * @return True if the processor is idle, else false.
    */
   virtual bool ready() { return true; }
+  virtual void waitUntilIdle() {}
 
   virtual bool good() { return true; }
 

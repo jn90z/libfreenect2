@@ -43,6 +43,7 @@
 
 #include <libfreenect2/usb/event_loop.h>
 #include <libfreenect2/usb/transfer_pool.h>
+#include <libfreenect2/data_callback.h>
 #include <libfreenect2/depth_packet_processor.h>
 #include <libfreenect2/rgb_packet_processor.h>
 #include <libfreenect2/protocol/usb_control.h>
@@ -1035,6 +1036,11 @@ bool Freenect2DeviceImpl::stop()
     ir_transfer_pool_.cancel();
   }
 
+  if (auto *parser = pipeline_->getRgbPacketParser())
+    parser->waitUntilIdle();
+  if (auto *parser = pipeline_->getIrPacketParser())
+    parser->waitUntilIdle();
+
   if (usb_control_.setIrInterfaceState(UsbControl::Disabled) != UsbControl::Success) return false;
 
   CommandTransaction::Result result;
@@ -1073,6 +1079,10 @@ bool Freenect2DeviceImpl::close()
   // listeners, releasing USB interfaces or destroying the pipeline.
   rgb_transfer_pool_.cancel();
   ir_transfer_pool_.cancel();
+  if (auto *parser = pipeline_->getRgbPacketParser())
+    parser->waitUntilIdle();
+  if (auto *parser = pipeline_->getIrPacketParser())
+    parser->waitUntilIdle();
 
   CommandTransaction::Result result;
   command_tx_.execute(SetModeEnabledWith0x00640064Command(nextCommandSeq()), result);
