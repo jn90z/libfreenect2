@@ -1,8 +1,19 @@
 # Development preview release checklist
 
-This checklist is for the modernization branch, not an upstream OpenKinect
-release. Keep the original upstream branch and notices intact. Do not mark a
+This checklist is for the maintained fork, not an upstream OpenKinect
+release. The original fork baseline and notices are preserved on
+`archive/original-master`. Do not mark a
 hardware or clean-PC test as passed without evidence from that configuration.
+
+## First physical-test candidate
+
+- Source: [77f3195](https://github.com/jn90z/libfreenect2/commit/77f31957be6573be3a97c2ce328027d91ba3d5a0)
+- [Verified CI run 50403498261](https://github.com/jn90z/libfreenect2/actions/runs/50403498261)
+- [Windows x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/50403498261/artifacts/17274081341)
+- 10 Windows tests, 13 Linux tests, ZIP/import checks and hidden-window self-test passed.
+- Outer artifact: 1,949,590 bytes; SHA-256: `334e236fbee6e7245828f6d92eada3267393362f56a739272cd4075221258ae1`.
+- Inventory: 40 files / 5,273,442 bytes, excluding the manifest.
+- Physical hardware: not tested. Use CPU first and do not mix results between builds.
 
 ## Automated gate (each candidate commit)
 

@@ -4,7 +4,7 @@ This project is a fork of [OpenKinect/libfreenect2](https://github.com/OpenKinec
 
 ## Branch maintenance
 
-Joseph Niksa ([@jn90z](https://github.com/jn90z)) maintains the `modernization/portable-kinect-v2` branch. Upstream maintainers and contributors are credited for the original project; this branch is independently maintained.
+Joseph Niksa ([@jn90z](https://github.com/jn90z)) maintains the modernized fork and native viewer on `master`. The development snapshot remains on `modernization/portable-kinect-v2`; the unmodified original fork baseline is preserved on `archive/original-master`. Upstream maintainers and contributors are credited for the original project.
 
 ## Related work and modernization
 
