@@ -1,8 +1,8 @@
 #pragma once
 // Bounded acquisition/analysis ownership boundary. Producer moves an owned
 // rectified frame into one pending slot; only the consumer touches the model.
-// A superseded candidate is counted and NEVER integrated. This is not yet a
-// non-lossy keyframe store or an evidence archival pipeline.
+// A superseded candidate is counted and NEVER integrated. An optional archive
+// callback preserves every admitted frame before analysis, on the worker.
 #include "marker_observation.h"
 #include <chrono>
 #include <condition_variable>
@@ -70,16 +70,19 @@ struct LiveStatus {
   uint64_t last_index=0;
   TrackingState tracking=TrackingState::unavailable;
   Coverage coverage;
-  bool failed=false,cloud_limited=false;
+  bool failed=false,cloud_limited=false,limit_reached=false;
 };
 class LiveScanWorker {
 public:
   using Detect=std::function<std::vector<MarkerObservation>(const FixtureProfile&,const CameraProfile&,
     const std::vector<uint8_t>&,const std::vector<float>&)>;
+  using Archive=std::function<void(const RegisteredFrame&)>;
 private:
   FixtureProfile fixture_;
   CameraProfile camera_;
   Detect detect_;
+  Archive archive_;
+  size_t processed_limit_;
   Session session_;
   PoseTracker tracker_;
   std::vector<LiveEvent> events_;
@@ -100,9 +103,10 @@ private:
           std::unique_lock<std::mutex> lock(mutex_);
           ready_.wait(lock,[&]{return closed_||pending_;});
           if(!pending_)return;
-          frame=std::move(pending_);
+          frame=std::move(pending_);ready_.notify_all();
         }
         const auto start=std::chrono::steady_clock::now();
+        if(archive_)archive_(*frame); // failure prevents integration and successful finalization
         auto gray=grayImage(*frame);
         const auto obs=detect_(fixture_,camera_,gray,frame->depth_mm);
         if(obs.size()>64)throw std::runtime_error("Detector exceeded observation limit");
@@ -124,6 +128,11 @@ private:
           status_.retained_voxels=session_.cloud().size();
           status_.cloud_limited=session_.cloudLimited();
           status_.coverage=session_.coverage();
+          if(status_.processed>=processed_limit_){
+            status_.limit_reached=true;closed_=true;
+            if(pending_){pending_.reset();++status_.abandoned;}
+            ready_.notify_all();return;
+          }
         }
       }
     }catch(...){
@@ -144,19 +153,26 @@ private:
     if(worker_.joinable())worker_.join();
   }
 public:
-  LiveScanWorker(FixtureProfile fixture,CameraProfile camera,Detect detect,size_t voxel_budget=max_voxels)
+  LiveScanWorker(FixtureProfile fixture,CameraProfile camera,Detect detect,size_t voxel_budget=max_voxels,
+                 Archive archive={},size_t processed_limit=max_live_submissions)
     :fixture_(std::move(fixture)),camera_(std::move(camera)),detect_(std::move(detect)),
-     session_(fixture_.fixture,voxel_budget),tracker_(fixture_) {
-    if(!validLiveCamera(camera_)||!detect_)throw std::invalid_argument("Invalid live camera or detector");
+     archive_(std::move(archive)),processed_limit_(processed_limit),session_(fixture_.fixture,voxel_budget),tracker_(fixture_) {
+    if(!validLiveCamera(camera_)||!detect_||!processed_limit_||processed_limit_>max_live_submissions)throw std::invalid_argument("Invalid live camera or detector");
     events_.reserve(max_live_submissions);status_.coverage=session_.coverage();
     worker_=std::thread([this]{loop();});
   }
   ~LiveScanWorker(){close(true);}
   LiveScanWorker(const LiveScanWorker &)=delete;
   LiveScanWorker &operator=(const LiveScanWorker &)=delete;
-  bool submit(RegisteredFrame frame){
+  // Live capture may supersede a pending preview candidate. Offline replay
+  // uses blocking submission, preserving order and every stored frame.
+  bool submit(RegisteredFrame frame){return submitImpl(std::move(frame),false);}
+  bool submitWait(RegisteredFrame frame){return submitImpl(std::move(frame),true);}
+private:
+  bool submitImpl(RegisteredFrame frame,bool preserve){
     if(!validFrame(frame))throw std::invalid_argument("Invalid registered frame");
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
+    if(preserve)ready_.wait(lock,[&]{return closed_||!pending_;});
     if(closed_)return false;
     if(frame.identity.index<=last_submitted_||frame.identity.host_us<last_host_us_)
       throw std::invalid_argument("Nonmonotonic frame identity");
@@ -166,6 +182,7 @@ public:
     if(pending_)++status_.superseded;
     pending_=std::move(owned);++status_.submitted;ready_.notify_one();return true;
   }
+public:
   LiveStatus snapshot()const{std::lock_guard<std::mutex> lock(mutex_);return status_;}
   // Explicit graceful stop drains the single pending candidate. Worker
   // exceptions are propagated, not mistaken for successful scan completion.

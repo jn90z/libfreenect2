@@ -68,17 +68,20 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Export same-retained-frame viewer bundles and test rectified pixel-to-metric pose input conversion without OpenCV. Windows build and Linux detector CI passed; physical export accuracy remains pending.
 - [ ] Measure the actual 29 x 59 inch fixture usable ROI and validate detector residuals, accuracy and viewing distance.
 - [x] Add immutable registered-frame input, monotonic host/session identity, raw device timestamps and sequence numbers, fixed per-session camera profile and tracking state.
-- [ ] Add replay source through the same interface and prove equivalent processing.
+- [x] Implement finalized registered-keyframe archive replay through the same bounded interface; synthetic detector test proves identical registered PLY and coverage. Actual camera-data parity remains to validate.
 - [x] Implement experimental direct Kinect CLI and locally test bounded latest-candidate worker with superseded frames and graceful stop. Linux build and help smoke test passed; physical capture pending.
-- [ ] Attach worker to ComponentFinder GUI, separate durable keyframe evidence and track complete source sequence gaps/health.
-- [ ] Add project-local scan session manifest, keyframe store and resume support; keep per-project media separate from learned SQLite catalog.
+- [x] Persist all admitted worker frames to a private lossless registered-keyframe archive with CRC and disk limits; finalization marker at stop.
+- [ ] Attach worker to ComponentFinder GUI, add separately bounded explicit full-resolution/macro evidence persistence and track complete source sequence gaps/health.
+- [x] Capture-local versioned keyframe archive, camera/fixture snapshots, completion metadata and sensor-free replay; separate evidence from catalog.
+- [ ] Add per-project scan revisions, resume and recovery/checkpointing; recover incomplete archives without presenting them as finalized.
 - [x] Derive coarse session viewpoint IDs from fitted marker poses and apply residual/degeneracy checks; report tracking loss and reacquisition during replay.
 - [ ] Add per-surface viewing direction, uncertainty and live relocalization from synchronized images; coarse global viewpoint IDs are not proof of independent per-cell geometry.
 - [ ] Gate: live and replay paths produce equivalent processing from the same calibrated frames; invalid poses cannot update coverage.
 
 ### P2 — guided acquisition and post-capture reconstruction
 - [ ] Evaluate Open3D C++ optional backend with pinned prebuilt binaries/packages. Use RGB-D odometry or known fiducial pose; do not duplicate the underlying reconstruction algorithms.
-- [ ] Separate lightweight capture-time coverage/preview from a cancellable post-capture finalization job; freeze a versioned acquisition snapshot before starting reconstruction and recognition.
+- [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
+- [ ] Separate lightweight capture-time coverage/preview from a cancellable post-capture measured-model finalization job before recognition.
 - [ ] Integrate post-capture TSDF or equivalent volumetric fusion, refine alignment, reconstruct observed surfaces, generate textured meshes and preserve unknown/occluded cells. Keep reference CAD geometry separate from measured mesh.
 - [ ] Track viewing directions, frame quality, depth confidence, surface normals, reprojection residuals and expected observable surface coverage. Use next-best-view suggestions and a configurable stop condition based on improvement plateau.
 - [ ] Add native live preview, coverage overlay, scan rescan requests and separate geometry/BOM completeness indicators; never claim complete hidden geometry.
@@ -416,11 +419,63 @@ actual backend, received/skip/drop/reject/integration counters), and
 `summary.json` written last. A no-geometry run returns nonzero with
 diagnostics. All outputs remain local. The cap of 6000 submissions bounds
 telemetry history; retained geometry and coverage already have explicit
-caps. The prototype does not retain individual candidate frame media, has
-no separate durable evidence queue, does not resume, and cannot certify
+caps. The prototype now retains every admitted registered candidate in a private archive (see below), but has
+no separate full-resolution evidence queue, does not resume, and cannot certify
 surface/BOM completion. Live and recorded data parity, source sequence
 health, actual CPU/GPU performance, physical pose stability, and Windows
 observer/live packaging remain open. Local synthetic worker regression
 tests cover pose loss/recovery, repeated/out-of-order identities, bounded
 queue supersession, draining and injected detector failure; new CLI
 compilation and help smoke test are enabled in Linux CI.
+
+### Lossless acquisition archive and ordered post-stop replay (CFARCHIVE 1)
+
+The experimental ComponentFinderLive now writes a private `evidence` directory
+inside its fresh output folder. A candidate is admitted when the analysis worker
+takes ownership, not when capture publishes to the replaceable slot. Every
+admitted frame (even a later rejected pose) is saved **before** marker detection
+and integration. Superseded candidates are counted and never archived or
+integrated. Archive writes run on the analysis worker, not the USB callback;
+disk throughput can reduce the admission rate. This is not a full raw recording,
+and the archive does not retain native 1920x1080 RGB or macro imagery yet.
+
+Each `frame-N.cfk` contains 8-byte CFKEYFR1 magic, 32-byte fixed identity
+(session index, host microseconds, color/depth sequences and device ticks),
+512x424 float32 undistorted depth followed by packed uint32 registered RGB, and
+a CRC32 over header and payload. All fields are little endian; the binary32
+depth bit patterns, including invalid values, and all color bits round-trip
+unchanged. Each frame is 1,736,748 bytes (~1.66 MiB). Camera and fixture snapshots
+are protected by CRC32 in the final `complete.txt` (`CFARCHIVE 1`, side, stop
+reason, frame count, payload bytes, camera checksum, fixture checksum).
+CRC32 detects accidental corruption, not tampering. Frame files and the final
+marker are written to temporary files, closed, then renamed within the same
+directory. No power-loss/fsync guarantee or interrupted archive recovery is
+claimed. The reader rejects incomplete markers, altered profiles, inconsistent
+counts, missing/truncated/extended frames, checksum errors and nonmonotonic
+identity. No overwrite or resume is supported.
+
+Capture accepts `--archive-mib` (16–16384, default 2048 MiB payload budget).
+The actual frame limit is the smaller of the configured budget, available disk
+space less a 256 MiB reserve and 6000 frames. Reaching it stops capture with
+`archive_limit` and discards any not-yet-admitted pending candidate explicitly.
+A per-frame free-space test protects the reserve; unexpected storage failures
+abort without a completion marker rather than claiming a successful scan.
+Metadata/filesystem overhead and derived output files are outside the payload
+budget. At five admitted frames/s, maximum evidence generation is about
+8.3 MiB/s; observed throughput and actual resource use need physical testing.
+
+`ComponentFinderReplay <result/evidence> <new-output-folder>` is a separate
+optional OpenCV source-build tool that needs no sensor. It reads and validates
+one keyframe at a time, using a blocking order-preserving admission method on
+the same worker; no replay frame can be superseded. Geometry, coverage, tracking
+events and replay telemetry are rederived with no modification to the input
+archive. A timeout-finalized archive is explicitly partial and can be analyzed,
+but not assumed complete. No output directory is created until all frames have
+been read and the worker has successfully drained. The replay does not yet
+perform final pose refinement, dense fusion, calibrated high-resolution imagery,
+component detection or part lookup. It is an observed-cloud parity baseline and
+a source for later reconstruction. Synthetic dependency-free tests verify
+bit-exact frames, CRC/profile corruption rejection, incomplete archive
+rejection, storage failure propagation, hard frame limit and byte-identical
+coverage/registered PLY between capture and ordered replay. Native OpenCV replay
+build and real hardware capture remain pending.

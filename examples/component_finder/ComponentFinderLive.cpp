@@ -2,7 +2,7 @@
 // Capture/registration and analysis have distinct ownership; candidate drops
 // are accounted for. This prototype saves only observed geometry on stop.
 #include "live_scan.h"
-#include "camera_io.h"
+#include "keyframe_archive.h"
 #include "aruco_observer.h"
 #include "../frame_view.h"
 #include <libfreenect2/libfreenect2.hpp>
@@ -21,7 +21,7 @@ using Clock=std::chrono::steady_clock;
 volatile std::sig_atomic_t interrupted=0;
 void interrupt(int){interrupted=1;}
 struct Options {
-  unsigned seconds=60,hz=5;
+  unsigned seconds=60,hz=5,archive_mib=2048;
   size_t voxels=max_voxels;
   std::string serial,side="top",backend="cpu";
 };
@@ -40,6 +40,7 @@ Options options(const std::vector<std::filesystem::path> &a){
     seen.push_back(key);
     if(key=="--seconds")o.seconds=number(value,1,600);
     else if(key=="--hz")o.hz=number(value,1,10);
+    else if(key=="--archive-mib")o.archive_mib=number(value,16,16384);
     else if(key=="--max-voxels")o.voxels=number(value,1,unsigned(max_voxels));
     else if(key=="--serial")o.serial=value;
     else if(key=="--side"&&(value=="top"||value=="bottom"))o.side=value;
@@ -62,7 +63,7 @@ bool validInput(const Frame *f,size_t w,size_t h,bool color){
 int run(const std::vector<std::filesystem::path> &args){
   if(args.size()==1&&args[0]=="--help"){
     std::cout<<"ComponentFinderLive <fixture.cffixture> <new-output-folder> [--seconds 1..600] [--hz 1..10]\n"
-      <<"  [--serial ID] [--side top|bottom] [--backend cpu|cl|clkde|cuda|cudakde] [--max-voxels N]\n"
+      <<"  [--serial ID] [--side top|bottom] [--backend cpu|cl|clkde|cuda|cudakde] [--max-voxels N] [--archive-mib 16..16384]\n"
       <<"Experimental continuous observed-cloud scan; Ctrl+C stops and saves usable evidence.\n";return 0;
   }
   if(args.size()<2){std::cerr<<"Use --help for usage.\n";return 2;}
@@ -108,15 +109,28 @@ int run(const std::vector<std::filesystem::path> &args){
           registered(live_width,live_height,4,nullptr,Frame::BGRX),
           bigdepth(1920,1082,4,nullptr,Frame::Float);
     std::vector<int> color_map(live_pixels);
-    LiveScanWorker worker(fixture,camera,detectFixtureMarkers,opt.voxels);
+    // The archive lives independently from derived preview outputs. If
+    // capture/analysis fails, no completion marker is written.
+    if(!std::filesystem::create_directory(args[1]))throw std::runtime_error("Output folder already exists");
+    const auto free_bytes=std::filesystem::space(args[1]).available;
+    if(free_bytes==std::uintmax_t(-1)||free_bytes<archive_free_reserve+keyframe_bytes)
+      throw std::runtime_error("Insufficient free disk space for scan evidence");
+    const size_t keyframe_limit=size_t(std::min<uint64_t>({max_live_submissions,
+      uint64_t(opt.archive_mib)*1024*1024/keyframe_bytes,
+      (free_bytes-archive_free_reserve)/keyframe_bytes}));
+    KeyframeWriter archive(args[1]/"evidence",fixture,camera,keyframe_limit);
+    LiveScanWorker worker(fixture,camera,detectFixtureMarkers,opt.voxels,
+      [&](const RegisteredFrame &f){archive.append(f);},keyframe_limit);
     const auto start=Clock::now(),deadline=start+std::chrono::seconds(opt.seconds);
     const auto interval=std::chrono::microseconds((1000000+opt.hz-1)/opt.hz);
     auto last_good=start,next_candidate=start,next_report=start;
-    size_t received=0,invalid=0,rate_skipped=0;
+    size_t received=0,invalid=0,rate_skipped=0,admission_skipped=0;
     std::string stop_reason="duration";
     std::cout<<"Scanning "<<serial<<" ("<<active<<"), max "<<opt.hz<<" candidate frames/s. Ctrl+C to stop.\n";
     while(!interrupted&&Clock::now()<deadline){
-      if(worker.snapshot().failed){stop_reason="worker_failure";break;}
+      const auto before=worker.snapshot();
+      if(before.failed){stop_reason="worker_failure";break;}
+      if(before.limit_reached){stop_reason="archive_limit";break;}
       FrameMap frames;
       if(!listener.waitForNewFrame(frames,100)){
         if(Clock::now()-last_good>=std::chrono::seconds(5)){stop_reason="capture_timeout";break;}
@@ -145,12 +159,12 @@ int run(const std::vector<std::filesystem::path> &args){
       frame.depth_mm.resize(live_pixels);
       std::memcpy(frame.depth_mm.data(),undistorted.data,live_pixels*sizeof(float));
       frame.rgb=std::move(image.pixels);
-      if(!worker.submit(std::move(frame))){stop_reason="worker_failure";break;}
+      if(!worker.submit(std::move(frame))){++admission_skipped;stop_reason=worker.snapshot().limit_reached?"archive_limit":"worker_failure";break;}
       if(now>=next_report){
         const auto s=worker.snapshot();
         std::cout<<"Last analyzed tracking "<<trackingName(s.tracking)<<"; coverage "<<100*s.coverage.observedFraction()
           <<"%; multi-view "<<100*s.coverage.reviewedFraction()<<"%; voxels "<<s.retained_voxels
-          <<"; superseded "<<s.superseded<<'\n';
+          <<"; superseded "<<s.superseded<<"; archived "<<s.processed<<'/'<<keyframe_limit<<'\n';
         next_report=now+std::chrono::seconds(1);
       }
     }
@@ -159,7 +173,9 @@ int run(const std::vector<std::filesystem::path> &args){
     worker.finish(); // throws on worker failure; never export a misleading successful summary
     const auto status=worker.snapshot();
     const auto &session=worker.session();
-    if(!std::filesystem::create_directory(args[1]))throw std::runtime_error("Output folder already exists");
+    if(status.limit_reached&&stop_reason=="duration")stop_reason="archive_limit";
+    if(archive.count()!=status.processed)throw std::runtime_error("Archive/worker frame count mismatch");
+    archive.finalize(opt.side,stop_reason);
     const auto write=[&](const char *name,auto emit){
       std::ofstream out(args[1]/name,std::ios::binary);
       if(!out||!emit(out))throw std::runtime_error(std::string("Cannot write ")+name);
@@ -187,8 +203,10 @@ int run(const std::vector<std::filesystem::path> &args){
       out.imbue(std::locale::classic());
       out<<"{\n  \"schema\": 1,\n  \"stop_reason\": \""<<stop_reason<<"\",\n  \"backend\": \""<<active
         <<"\",\n  \"received_sets\": "<<received<<",\n  \"invalid_sets\": "<<invalid
-        <<",\n  \"rate_skipped_sets\": "<<rate_skipped<<",\n  \"submitted\": "<<status.submitted
+        <<",\n  \"rate_skipped_sets\": "<<rate_skipped<<",\n  \"admission_skipped_sets\": "<<admission_skipped<<",\n  \"submitted\": "<<status.submitted
         <<",\n  \"superseded\": "<<status.superseded<<",\n  \"processed\": "<<status.processed
+        <<",\n  \"abandoned_candidates\": "<<status.abandoned
+        <<",\n  \"archived_frames\": "<<archive.count()<<",\n  \"archive_payload_bytes\": "<<uint64_t(archive.count())*keyframe_bytes
         <<",\n  \"pose_rejected\": "<<status.pose_rejected<<",\n  \"integrated_frames\": "<<status.integrated_frames<<"\n}\n";
       return bool(out);
     });

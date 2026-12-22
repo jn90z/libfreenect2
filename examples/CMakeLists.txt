@@ -119,6 +119,13 @@ if(COMPONENT_FINDER_OPENCV)
   if(MINGW)
     target_link_options(ComponentFinderLive PRIVATE -municode)
   endif()
+  add_executable(ComponentFinderReplay component_finder/ComponentFinderReplay.cpp component_finder/keyframe_archive.h)
+  target_compile_features(ComponentFinderReplay PRIVATE cxx_std_17)
+  target_include_directories(ComponentFinderReplay PRIVATE ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(ComponentFinderReplay PRIVATE ${OpenCV_LIBS} Threads::Threads)
+  if(MINGW)
+    target_link_options(ComponentFinderReplay PRIVATE -municode)
+  endif()
   # No install rule until Windows dependency and notice packaging is validated.
 endif()
 

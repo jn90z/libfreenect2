@@ -131,3 +131,24 @@ pending slot may drop an unprocessed candidate and reports the drop.
 The standard Windows preview does not yet ship the optional live CLI.
 Linux CLI build/help CI passed; device/hardware performance and the final interactive GUI are still pending.
 See the [continuous acquisition design](component-finder-architecture.md#continuous-registered-frame-acquisition-worker-phase-2).
+
+### Preserve scan evidence and replay after capture
+
+When the updated optional source-build ComponentFinderLive is run, every
+admitted registered frame is saved separately in `result/evidence`.
+The default payload budget is 2048 MiB; use `--archive-mib 512` for a
+smaller capture, for example. This is a lossless archive of the
+512x424 registered color/depth frame set, not full-resolution macro data.
+Capture stops at the storage limit and finalizes the archive only after
+the admitted worker frames drain. A failed/incomplete archive is not
+accepted for replay.
+
+```text
+ComponentFinderReplay result/evidence replay-result
+```
+
+Use a fresh output folder. The optional replay tool needs no Kinect, and
+reprocesses stored frames in order without preview dropping. It produces
+observed geometry/coverage and tracking diagnostics, not a final fused mesh
+or automated BOM. The standard Windows preview does not yet include these
+OpenCV-based executables. Keep all evidence and results private.

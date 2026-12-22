@@ -8,7 +8,7 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 
 ## Current development checkpoint
 
-**Last change:** Adopted a scan-first, reconstruct-second, identify-third processing policy. Live acquisition is reserved for capture, calibration, lightweight geometry/coverage feedback and evidence storage. Full reconstruction, segmentation, OCR and part/CAD lookups are separate post-capture jobs. This commit changes documentation and roadmap only; the existing capture worker already performs no part lookup.
+**Last change:** Implemented private lossless registered keyframe archives with calibration/fixture snapshots, per-frame CRC32 and a finalized acquisition marker. Capture saves every admitted worker frame before analysis, including pose-rejected frames; superseded preview candidates remain counted. Added a configurable disk budget/reserve and optional sensor-free ordered replay through the same worker. Synthetic archive, replay parity and failure tests passed locally; new CI and hardware are pending. No component lookup runs during capture.
 
 **Last verified code baseline:** [`0715ae1`](https://github.com/jn90z/libfreenect2/commit/0715ae1f08742b326e1c923eeaf6e81e0a67ebda) — bounded native continuous Kinect worker and experimental `ComponentFinderLive` CLI; Windows and Linux CI passed, including the Linux detector and live CLI help smoke test.
 
@@ -16,7 +16,8 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 | --- | --- |
 | Windows x64 CI (verified baseline) | Passed |
 | Linux CI / OpenCV 4.6.0 detector / live CLI build (verified baseline) | Passed |
-| Native scan and live worker regression tests | Passed locally and in CI |
+| Native scan and live worker regression tests | Passed on verified baseline; updated live worker and archive tests passed locally |
+| New keyframe writer and ordered replay | Local synthetic lossless/CRC/parity tests passed; optional OpenCV replay build and physical capture pending |
 | Actual native live CLI capture | Physical testing pending; optional source-build tool, not shipped in standard Windows ZIP |
 | Synthetic serial/prefetched CFSCAN 3 replay equivalence | Passed previously |
 | Physical Kinect, macro camera and fixture accuracy testing | Pending |
@@ -26,7 +27,7 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 
 The verified Actions artifact was 2,802,290 bytes (~2.67 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
 
-**Next implementation target:** Durable non-lossy keyframes and sensor-free replay through the same bounded worker, with an explicit capture-finalization boundary. Validate the calibrated physical fixture, then connect native GUI tracking/coverage and a separate post-capture model finalization job. No automatic component identification or catalog lookup on the live capture path.
+**Next implementation target:** Verify new CI and replay with actual captured fixture evidence; integrate native GUI acquisition/coverage and a separate post-capture model refinement/fusion job. Add high-resolution color/macro keyframe storage, source sequence-gap tracking and resumable acquisition revisions. No automatic component identification or catalog lookup on the live capture path.
 
 ## Processing policy — scan first, identify later
 
@@ -78,13 +79,15 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [ ] Physically validate synchronized registered-color/depth detections as metric correspondences, including perspective, range, glare and reprojection checks; extend to calibrated color/macro pose with correct extrinsics.
 - [ ] Prove the detector-to-pose path with synthetic/recorded fixtures, including partial visibility, glare, oblique views, missing markers and wrong correspondence.
 - [x] Implement a native bounded registered-frame analysis interface: owned immutable input, monotonic session identity, host and device timestamps, fixed sensor/calibration profile, gated tracking state and telemetry.
-- [ ] Connect recorded bundle/keyframe replay to the same live analysis interface and prove equivalent processing.
+- [x] Implement ordered sensor-free replay of finalized CFARCHIVE 1 keyframe archives through the same bounded worker; local synthetic detector tests show identical coverage and registered PLY. Optional native OpenCV replay CI and real-frame parity pending.
 - [x] Implement experimental direct Kinect capture CLI, no separate viewer process; rate-limited registration, optional compiled depth backend with CPU fallback, Ctrl+C/duration stop and local export (Linux build passed; physical capture pending).
 - [ ] Integrate native live acquisition/coverage controls into ComponentFinder GUI; validate freehand movement, distance and orientation with physical fixture.
 - [ ] Connect calibrated macro/USB camera and still-image sources; distinguish their measurement resolution and camera transforms.
 - [x] Implement and locally test single-pending-candidate acquisition queue, superseded frame accounting, graceful drain and worker failure propagation.
-- [ ] Implement separate non-lossy explicit evidence/keyframe storage, cancellable GUI controls and comprehensive source drop/sequence-gap reporting.
-- [ ] Add project-local keyframe storage, resumable scan state and recovery/checkpointing.
+- [x] Implement private lossless archive for all admitted registered Kinect worker frames (including rejected poses), per-frame CRC32, profile checksums, explicit disk budget/reserve and completion marker written last. Superseded candidates are not archived.
+- [ ] Add explicit operator-selected high-resolution/macro evidence and a separately bounded non-lossy persistence queue, cancellable GUI controls and comprehensive source drop/sequence-gap reporting.
+- [x] Store capture-local registered keyframes and profile snapshots for post-stop replay; reject incomplete/corrupt archives.
+- [ ] Add project-local scan revisions, resumable acquisition, incomplete-archive recovery and evidence checkpointing.
 - [ ] Add tracking continuity, live relocalization and per-surface viewing/uncertainty tracking; evaluate existing RGB-D odometry/ICP rather than reinventing SLAM.
 - [ ] **Acceptance gate:** Same calibrated recorded frames and live path yield equivalent registration; tracking loss never changes the retained model.
 
@@ -92,7 +95,8 @@ A checked item indicates an implemented scope backed by code or documented verif
 
 - [ ] Evaluate a pinned, optional Open3D or equivalent native reconstruction backend with CPU fallback and verified redistribution terms.
 - [ ] Implement lightweight live registered geometry/coverage preview, independent of final reconstruction resolution.
-- [ ] Define explicit capture finalization and versioned evidence/model handoff; gate automatic analysis until capture stops and the measured model is ready.
+- [x] Finalize versioned capture archive after admitted frames drain; sensor-free replay rejects incomplete archives.
+- [ ] Implement finalized measured mesh/model handoff and automatic component analysis gate; preserve revision dependencies across targeted rescans.
 - [ ] Implement post-capture RGB-D fusion (TSDF or equivalent), refined pose alignment, measured surface/mesh generation and texture updates.
 - [ ] Integrate a responsive native 3D display with coverage, tracking state and missing/uncertain surface overlays.
 - [ ] Add next-best-view/rescan requests and configurable scan-completion criteria based on independent evidence and diminishing improvement.
@@ -172,7 +176,7 @@ Examples (run in the extracted folder; paths are placeholders):
 .\Index-ComponentModels.ps1 -Root 'C:\Program Files\DipTrace\models3d' -Source 'DipTrace local library' -OutputTsv 'C:\PrivateScans\diptrace-models.tsv'
 ```
 
-The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly and integrates a bounded observed cloud, not a fused reconstruction; its CLI build and physical testing are pending. CLI outputs are observed registered points and planar coverage, not a watertight model or a completed BOM.
+The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly, saves admitted keyframes to a finalized private evidence archive, and integrates a bounded observed cloud, not a fused reconstruction. ComponentFinderReplay reprocesses that archive without hardware. Updated CLI CI and physical testing are pending. CLI outputs are observed registered points and planar coverage, not a watertight model or a completed BOM.
 
 The Windows package bundles user-mode dependencies, not Windows system USB drivers. There is no required runtime downloader, installer, Kinect SDK, Python or development toolchain. Driver setup can require administrator access. See [portable and driver setup](PORTABLE.md).
 
@@ -199,6 +203,7 @@ Before resuming:
 | `examples/component_finder/camera_profile.h`, `camera_io.h`, `marker_observation.h` | Versioned camera calibration, strict bundle decoders and depth-gated pixel-to-metric conversion |
 | `examples/component_finder/ComponentFinderObserve.cpp`, `aruco_observer.h` | Optional pinned OpenCV offline detector; emits CFSCAN 3 rows |
 | `examples/component_finder/ComponentFinderLive.cpp`, `live_scan.h` | Optional direct Kinect CLI and bounded single-owner analysis worker |
+| `examples/component_finder/keyframe_archive.h`, `ComponentFinderReplay.cpp` | Lossless private frame archive, finalization and ordered sensor-free replay |
 | `examples/component_finder/scan_session.h`, `scan_io.h` | Bounded registered cloud, planar coverage, manifests and evidence exports |
 | `examples/component_finder/ComponentFinderScan.cpp` | Offline scan CLI and hardware/performance diagnostics |
 | `tests/`, `.github/workflows/modern-build.yml` | Regression tests, portable build and CI |
