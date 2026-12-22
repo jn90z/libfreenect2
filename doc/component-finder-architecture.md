@@ -81,8 +81,9 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 ### P2 — guided acquisition and post-capture reconstruction
 - [x] Validate official pinned Open3D C++ CPU SDK on synthetic geometry with two known poses; add reproducible checksum-pinned CI acquisition and mesh tests.
 - [x] Verify full CLI and CPU geometry regression in Linux CI on the verified baseline.
-- [x] Add bounded spatial/view keyframe selection with deterministic quality tie-breaks, verified archive reread and selection audit; core tests passed locally.
-- [ ] Verify updated selected-mesh CLI CI and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
+- [x] Add bounded spatial/view keyframe selection with deterministic quality tie-breaks, verified archive reread and selection audit; core tests and selected-mesh CLI passed on verified baseline.
+- [x] Add bounded per-triangle proximity/support assessment and color-coded centroid PLY; dependency-free regression passed locally.
+- [ ] Verify updated audit-enabled mesh CLI CI and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -594,7 +595,7 @@ sidewalls are deliberately excluded from the height-error check. This is a
 noise-free software regression, not a physical metrology result.
 
 The full archive-to-mesh test with OpenCV and Open3D passed in Linux CI
-on the verified baseline. The updated selection CLI test is pending.
+on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI is pending.
 Remaining work: verify updated CLI/Windows SDK, compare mesh
 coordinates against physically calibrated truth, profile CPU and peak memory,
 tile long boards and select spatially diverse keyframes, refine poses, attach
@@ -636,3 +637,48 @@ duplicate-frame regression verifies that distant regions and alternate
 views are not crowded out; the updated synthetic archive CLI exercises
 three captured frames, including an identical view, and expects two mesh
 integrations and three consensus contributions.
+
+
+### Mesh surface evidence audit
+
+The TSDF surface is a derived product. Compare it to the separately
+calculated voxel consensus (which includes all accepted keyframes, not just
+the selected TSDF frames). This is cross-checking two algorithms on shared
+observations, not independent metrology.
+
+The bounded lookup indexes one record per observed consensus voxel. It uses
+a fixture-sized dense index (at most 8 million 32-bit slots) and at most
+2 million compact observation records. For each triangle, examine its three
+vertices, three edge midpoints and centroid. For each location, find the
+nearest measured voxel centroid within one voxel length in 3D (meters
+converted to mm); at most 27 neighboring cells are searched. The closest
+centroid, not the closest supported centroid, determines the status. Ties
+prefer the less favorable status. The face label is the worst of its seven
+sample labels, in the following order:
+
+| Label | Color | Interpretation |
+| --- | --- | --- |
+| near_multiview_consensus | Green | All seven locations near consensus meeting its coarse-view and spread gates |
+| insufficient_views | Amber | Some locations have too few distinct viewing directions |
+| no_nearby_evidence | Gray | Some locations have no nearby recorded centroid, or a degenerate face has no area |
+| view_disagreement | Red | At least one nearest centroid has conflicting coarse-view observations |
+
+The audit never removes or recolors the original experimental mesh.
+`mesh_evidence.csv` records zero-based triangle index, centroid in mm,
+triangle area, seven sample label counts, maximum distance among matched
+samples, minimum matched view count and face label. Missing match metrics
+are blank, not zero. `mesh_evidence.ply` is a separate binary colored
+centroid cloud in meters, one point per face; it is not a surface mesh.
+The state JSON reports the radius, seven locations per face, counts and
+surface areas by status. Areas are reconstructed mesh areas, not board
+coverage or completeness. The 2-million-triangle audit cap fails the job
+before result publication. Outputs stream instead of buffering all faces.
+
+This proximity heuristic cannot establish visibility, source accuracy,
+surface orientation agreement, independence of observations, or complete
+geometry between sampled locations. A nearby centroid may be on a different
+surface. Thresholds are provisional; no probability/confidence percentage
+is inferred. The model readiness flags remain false. The dependency-free
+tests cover height separation, signed height voxels, a competing closer
+conflicting centroid, a bridge across missing evidence, area/count reports,
+and output limits. Updated end-to-end CI is pending.

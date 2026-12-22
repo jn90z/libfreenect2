@@ -178,7 +178,7 @@ existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
 then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
 The direct Open3D geometry regression passed locally on the official Linux
-CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI CI is pending. The normal portable ZIP is
+CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the new surface-audit CLI CI is pending. The normal portable ZIP is
 unchanged and does not contain this tool. On Linux, the branch CI acquires
 the versioned upstream SDK and validates its pinned SHA-256. This is a
 developer/CI download, never a runtime operator download.
@@ -198,3 +198,16 @@ smaller ROI or explicitly coarser voxel size until tiled reconstruction is
 implemented. The output is an experimental interpolated surface, not verified
 geometry, not a scan-completeness certificate, and not sufficient for automatic
 part identification. No data is sent out.
+
+
+The mesh job also generates `mesh_evidence.csv` (one row per extracted
+triangle) and `mesh_evidence.ply` (a colored centroid point cloud in meters).
+Open the latter alongside the experimental mesh using a local PLY viewer:
+green means near multi-view consensus at all seven tested face locations,
+amber means insufficient viewing directions, gray means missing nearby
+evidence, and red means disagreement. The original mesh remains unchanged.
+The state file lists counts/areas by label. These are provisional local
+support labels, not accuracy, coverage or completeness percentages; a green
+region may still be inaccurate, and a mesh may omit entirely unobserved
+areas. A separate physical accuracy gate is required. The audit refuses
+meshes with more than 2 million triangles.

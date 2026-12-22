@@ -141,7 +141,7 @@ if(COMPONENT_FINDER_OPENCV)
   if(COMPONENT_FINDER_OPEN3D)
     find_package(Open3D 0.18.0 EXACT CONFIG REQUIRED)
     add_executable(ComponentFinderMesh component_finder/ComponentFinderFinalize.cpp
-      component_finder/fusion_input.h component_finder/open3d_fusion.h component_finder/fusion_keyframes.h)
+      component_finder/fusion_input.h component_finder/open3d_fusion.h component_finder/fusion_keyframes.h component_finder/mesh_evidence.h)
     target_compile_features(ComponentFinderMesh PRIVATE cxx_std_17)
     target_compile_definitions(ComponentFinderMesh PRIVATE CF_OPEN3D_FUSION=1)
     target_include_directories(ComponentFinderMesh PRIVATE ${OpenCV_INCLUDE_DIRS})

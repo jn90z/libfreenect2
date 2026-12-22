@@ -8,25 +8,24 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 
 ## Current development checkpoint
 
-**Last change:** Added deterministic post-capture spatial/view keyframe selection for CPU TSDF reconstruction. All pose-valid original keyframes still contribute to measured consensus. The mesh job selects up to 256 frames based on new observed fixture cells, then new cell/view pairs, marker-fit RMS, ROI point count and archive order. It rereads only the chosen frames after verifying the entire archive, rejecting changed evidence via CRC and frame identity. New selection and archive tests passed locally; full CLI regression with duplicate frames awaits CI.
+**Last change:** Added a bounded per-triangle mesh evidence audit against the separately calculated all-frame measured consensus. Seven sample locations per triangle are classified by nearest measured voxel centroid within one reconstruction voxel, with conservative disagreement/missing/view-count labels. The experimental mesh is unchanged; a CSV and color-coded centroid PLY report local support and JSON records face counts and areas. Core evidence tests passed locally; updated mesh CLI CI pending.
 
-**Last verified code baseline:** [`7966ffa`](https://github.com/jn90z/libfreenect2/commit/7966ffa4e4af620dbeb46abee741e8762adf6244) — Windows and Linux CI passed, including checksum-pinned Open3D SDK acquisition, full archive-to-mesh CLI synthetic test and CPU mesh geometry regression.
+**Last verified code baseline:** [`11e9f81`](https://github.com/jn90z/libfreenect2/commit/11e9f814da02fa54c98f9d8b97b6b1aeec623ddd) — Windows and Linux CI passed, including Open3D CPU geometry, full selected archive-to-mesh regression, checked reread and spatial keyframe selection.
 
 | Validation | Status |
 | --- | --- |
 | Windows x64 CI (verified baseline) | Passed |
-| Linux CI / optional OpenCV detector, live, replay and finalizer builds (verified baseline) | Passed |
-| Open3D CPU geometry and full archive-to-mesh tests (verified baseline) | Passed |
-| Spatial keyframe selection, checked reread, consensus and fusion input tests (current code) | Passed locally with C++17 and strict warnings |
-| Updated synthetic archive-to-selected-mesh CLI | New CI pending |
+| Linux CI / OpenCV and Open3D selected-mesh builds and tests (verified baseline) | Passed |
+| Local mesh evidence regression (current code) | Passed with C++17, optimized build and strict warnings |
+| Updated full mesh CLI and audit export | New CI pending |
 | Physical Kinect, macro camera, fixture, measured surface accuracy | Pending |
 | Laptop GPU and sustained resource benchmarking | Pending |
 
-[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/51085370579) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/51085370579/artifacts/17559860091) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
+[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/51100093530) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/51100093530/artifacts/17565905648) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
 
-The verified Actions artifact was 2,808,672 bytes (~2.68 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
+The verified Actions artifact was 2,809,810 bytes (~2.68 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
 
-**Next implementation target:** Verify selected-mesh CI, attach per-region mesh support evidence from the independent measured consensus, and develop bounded tiled reconstruction for elongated boards. Continue pose refinement, physical metrology and native high-resolution/macro evidence; integrate GUI acquisition/model review. No automatic component identification until the measured-model quality gate is implemented and validated.
+**Next implementation target:** Verify the audit-enabled CLI CI, aggregate low-support regions into actionable rescan guidance and implement bounded tiled reconstruction for elongated boards. Continue pose refinement, physical metrology and native high-resolution/macro evidence; integrate GUI acquisition/model review. No automatic component identification until the measured-model quality gate is implemented and validated.
 
 ## Processing policy — scan first, identify later
 
@@ -95,8 +94,9 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [x] Add dependency-free fusion input adapter: metric depth, corrected camera intrinsics, valid pose transform, ROI mask and fixed voxel-count budget (local tests passed).
 - [x] Validate official Open3D 0.18.0 CPU backend against analytic stepped geometry from two poses (local SDK regression passed); pin the Linux SDK archive SHA-256 and add automated SDK/mesh regression steps.
 - [x] Verify full archive-to-mesh CLI and CPU geometry regression in Linux CI (verified baseline).
-- [x] Implement bounded spatial/view keyframe selection, checked reread and selection audit CSV (local tests passed; updated CLI CI pending).
-- [ ] Validate selection at finer spatial/height resolution, Windows SDK packaging/redistribution and physical output accuracy.
+- [x] Implement bounded spatial/view keyframe selection, checked reread and selection audit CSV (local and updated CLI CI passed on verified baseline).
+- [x] Add per-triangle local consensus proximity audit, support/disagreement/missing labels, color-coded centroid preview and face/area summaries (core tests passed locally; full updated CLI CI pending).
+- [ ] Validate selection and surface audit at finer spatial/height resolution, Windows SDK packaging/redistribution and physical output accuracy.
 - [ ] Implement lightweight live registered geometry/coverage preview, independent of final reconstruction resolution.
 - [x] Finalize versioned capture archive after admitted frames drain; sensor-free replay rejects incomplete archives.
 - [x] Implement offline measured-surface consensus intermediate with equal weighting across coarse directions, per-voxel support/disagreement, hard voxel/view memory-count budget and deterministic CSV/PLY exports (core and OpenCV synthetic finalizer CI passed on verified baseline).
@@ -181,7 +181,7 @@ Examples (run in the extracted folder; paths are placeholders):
 .\Index-ComponentModels.ps1 -Root 'C:\Program Files\DipTrace\models3d' -Source 'DipTrace local library' -OutputTsv 'C:\PrivateScans\diptrace-models.tsv'
 ```
 
-The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly, saves admitted keyframes to a finalized private evidence archive, and integrates a bounded observed cloud, not a fused reconstruction. ComponentFinderReplay reprocesses that archive without hardware. Live/replay source-build CI passed; physical testing pending. The new optional ComponentFinderFinalize consumes a completed evidence archive and exports a derived quality-gated consensus point cloud and per-voxel evidence report; finalizer CI passed on the verified baseline. The opt-in source target `ComponentFinderMesh` additionally attempts a CPU TSDF triangle mesh (SDK geometry and full CLI tests passed on verified baseline; updated selected-mesh CI pending); it is not included in the portable ZIP. None of these outputs is a verified complete model or BOM.
+The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly, saves admitted keyframes to a finalized private evidence archive, and integrates a bounded observed cloud, not a fused reconstruction. ComponentFinderReplay reprocesses that archive without hardware. Live/replay source-build CI passed; physical testing pending. The new optional ComponentFinderFinalize consumes a completed evidence archive and exports a derived quality-gated consensus point cloud and per-voxel evidence report; finalizer CI passed on the verified baseline. The opt-in source target `ComponentFinderMesh` additionally attempts a CPU TSDF triangle mesh (SDK geometry and selected-mesh CLI tests passed on verified baseline; updated evidence-audit CLI CI pending); it is not included in the portable ZIP. None of these outputs is a verified complete model or BOM.
 
 The Windows package bundles user-mode dependencies, not Windows system USB drivers. There is no required runtime downloader, installer, Kinect SDK, Python or development toolchain. Driver setup can require administrator access. See [portable and driver setup](PORTABLE.md).
 
@@ -209,6 +209,7 @@ Before resuming:
 | `examples/component_finder/ComponentFinderObserve.cpp`, `aruco_observer.h` | Optional pinned OpenCV offline detector; emits CFSCAN 3 rows |
 | `examples/component_finder/ComponentFinderLive.cpp`, `live_scan.h` | Optional direct Kinect CLI and bounded single-owner analysis worker |
 | `examples/component_finder/keyframe_archive.h`, `ComponentFinderReplay.cpp` | Lossless private frame archive, finalization and ordered sensor-free replay |
+| `examples/component_finder/mesh_evidence.h` | Bounded per-face measured-consensus proximity classifications and audit outputs |
 | `examples/component_finder/fusion_keyframes.h` | Post-capture coarse spatial/view selection and bounded reconstruction budget |
 | `examples/component_finder/fusion_input.h`, `open3d_fusion.h` | Metric RGB-D adapter and experimental opt-in Open3D CPU TSDF mesh integration |
 | `examples/component_finder/surface_consensus.h`, `consensus_io.h`, `ComponentFinderFinalize.cpp` | Offline multi-view weighted surface consensus, unresolved evidence reporting and derived model state |

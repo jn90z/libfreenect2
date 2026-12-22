@@ -7,6 +7,7 @@
 #ifdef CF_OPEN3D_FUSION
 #include "open3d_fusion.h"
 #include "fusion_keyframes.h"
+#include "mesh_evidence.h"
 #endif
 #include <charconv>
 #include <iostream>
@@ -83,6 +84,10 @@ int selfTest(){
      state.find("\"mesh_candidate_frames\": 3")==std::string::npos||
      state.find("\"mesh_selection_budget_limited\": false")==std::string::npos||
      !std::filesystem::is_regular_file(root/"result"/"mesh_keyframes.csv")||
+     !std::filesystem::is_regular_file(root/"result"/"mesh_evidence.csv")||
+     !std::filesystem::is_regular_file(root/"result"/"mesh_evidence.ply")||
+     state.find("\"mesh_evidence_supported_faces\": 0,")!=std::string::npos||
+     state.find("\"mesh_evidence_supported_faces\": ")==std::string::npos||
      state.find("\"mesh_frames\": 2")==std::string::npos||
      !std::filesystem::is_regular_file(root/"result"/"experimental_mesh.ply"))
     throw std::runtime_error("Synthetic archive did not produce mesh");
@@ -165,6 +170,10 @@ int run(const std::vector<std::filesystem::path> &args){
     if(fusion.frames()!=selection.indices.size())
       throw std::runtime_error("Selected frame had no usable fusion pixels");
     auto mesh=fusion.extract();
+    if(mesh->triangles_.size()>max_mesh_audit_triangles)
+      throw std::runtime_error("Mesh audit triangle budget exceeded; use coarser voxel size");
+    const MeshEvidenceIndex mesh_evidence(reader.fixture().fixture,model);
+    MeshEvidenceTotals evidence_totals;
 #endif
     // Never create an apparent finalization output if processing failed or
     // the explicit memory budget was exhausted.
@@ -193,6 +202,21 @@ int run(const std::vector<std::filesystem::path> &args){
       }
       return bool(out);
     });
+    {
+      std::ofstream csv(args[1]/"mesh_evidence.csv",std::ios::binary);
+      std::ofstream ply(args[1]/"mesh_evidence.ply",std::ios::binary);
+      if(!csv||!ply)throw std::runtime_error("Cannot open mesh evidence output");
+      evidence_totals=writeMeshEvidence(csv,ply,mesh_evidence,mesh->triangles_.size(),[&](size_t i){
+        std::array<Vec3,3> points;
+        for(int j=0;j<3;++j){
+          const auto &v=mesh->vertices_.at(size_t(mesh->triangles_.at(i)[j]));
+          points[size_t(j)]={v.x()*1000,v.y()*1000,v.z()*1000}; // Open3D meters -> mm
+        }
+        return points;
+      });
+      csv.close();ply.close();
+      if(!csv||!ply)throw std::runtime_error("Cannot finish mesh evidence output");
+    }
     if(!open3d::io::WriteTriangleMesh((args[1]/"experimental_mesh.ply").u8string(),*mesh))
       throw std::runtime_error("Cannot write experimental mesh");
 #endif
@@ -214,6 +238,18 @@ int run(const std::vector<std::filesystem::path> &args){
          <<"  \"mesh_selection_budget_limited\": "<<(selection.budget_limited?"true":"false")<<",\n"
          <<"  \"mesh_voxels\": "<<fusion.grid().voxels<<",\n"
          <<"  \"mesh_triangles\": "<<mesh->triangles_.size()<<",\n"
+         <<"  \"mesh_evidence_csv\": \"mesh_evidence.csv\",\n"
+         <<"  \"mesh_evidence_preview\": \"mesh_evidence.ply\",\n"
+         <<"  \"mesh_evidence_radius_mm\": "<<mesh_evidence.radiusMm()<<",\n"
+         <<"  \"mesh_evidence_samples_per_face\": 7,\n"
+         <<"  \"mesh_evidence_supported_faces\": "<<evidence_totals.faces[0]<<",\n"
+         <<"  \"mesh_evidence_insufficient_faces\": "<<evidence_totals.faces[1]<<",\n"
+         <<"  \"mesh_evidence_unknown_faces\": "<<evidence_totals.faces[2]<<",\n"
+         <<"  \"mesh_evidence_disagreement_faces\": "<<evidence_totals.faces[3]<<",\n"
+         <<"  \"mesh_evidence_supported_area_mm2\": "<<evidence_totals.area_mm2[0]<<",\n"
+         <<"  \"mesh_evidence_insufficient_area_mm2\": "<<evidence_totals.area_mm2[1]<<",\n"
+         <<"  \"mesh_evidence_unknown_area_mm2\": "<<evidence_totals.area_mm2[2]<<",\n"
+         <<"  \"mesh_evidence_disagreement_area_mm2\": "<<evidence_totals.area_mm2[3]<<",\n"
          <<"  \"mesh_is_verified_geometry\": false,\n";
 #endif
       out<<"  \"side\": \""<<reader.side()
