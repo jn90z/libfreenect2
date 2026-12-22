@@ -1,103 +1,190 @@
-# ComponentFinder — PCB reverse-engineering development
+# ComponentFinder — PCB reverse-engineering workstation
 
-**Development branch:** `component-finder` · **Maintainer:** Joseph Niksa
+**Branch:** `component-finder` · **Maintainer:** Joseph Niksa ([@jn90z](https://github.com/jn90z)) · **Status:** Development preview
 
-This branch develops an independent engineering inspection application for building preliminary BOMs from physical PCB samples. The initial ComponentFinder preview imports photographs, supports manual component boxes and evidence attachment, calibrated package hints, resistor marking hints, project persistence and CSV BOM export. A private SQLite catalog stores engineer-approved reference crops and geometry, imports local package templates, and proposes vendor-neutral package candidates. Local CAD model inventory and geometry ranking support operator-reviewed manufacturer/part candidates; the portable PowerShell scripts index installed CAD files and launch the existing Kinect capture viewer. No scan data is sent out. A separate native ComponentFinderScan tool processes captured Kinect PLY frames into registered observed geometry and coverage reports using manual fixture anchors or measured multi-marker 3D correspondences and reusable versioned local fixture profiles. Marker-based replay supports tracking loss/reacquisition, independent gauge/ROI origins and direction-based viewpoint IDs. Adaptive display density, bounded retained geometry, optional single-frame decode prefetch, local hardware inventory and stage timing improve resource visibility. An opt-in experimental OpenCL depth build is separate from the CPU baseline; GPU reconstruction is not integrated. Automatic visual detection, OCR, STEP/DXF geometry extraction and live 3D fusion remain upcoming work. See the [engineering architecture and implementation backlog](doc/component-finder-architecture.md). See [ComponentFinder workflow and roadmap](doc/component-finder.md). The original Kinect viewer remains available, and `master` is unchanged.
+ComponentFinder is an offline-first native Windows engineering workstation for starting a preliminary BOM from a physical assembled circuit board. The intended workflow is freehand scanning with Kinect v2 for coarse 3D geometry, calibrated high-resolution/macro imagery for small components and markings, comparison with an authorized local CAD/component database, and an interactive BOM that improves as new evidence and operator confirmations arrive.
 
-# libfreenect2 — Kinect v2 Portable
+This is an independent development branch of the modernized [OpenKinect/libfreenect2](https://github.com/OpenKinect/libfreenect2) fork. The existing Kinect capture viewer is preserved. The default branch is not changed by ComponentFinder development.
 
-A modernized C++17 Kinect v2 driver and standalone native Windows viewer. This independently maintained fork of [OpenKinect/libfreenect2](https://github.com/OpenKinect/libfreenect2) supports Kinect v2 (Xbox One / Kinect for Windows v2), not Kinect v1.
+## Current development checkpoint
 
-**Maintainer:** Joseph Niksa ([@jn90z](https://github.com/jn90z))  
-**Status:** Hardware-testing preview — automated validation passed; physical sensor and clean Windows validation pending.
+**Last change:** Established this README as the authoritative phase checklist and session handoff; added [AGENTS.md](AGENTS.md) to require updates with every commit.
 
-[Download the verified Windows x64 test candidate](https://github.com/jn90z/libfreenect2/actions/runs/50403498261/artifacts/17274081341) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml) · [User guide](PORTABLE.md) · [Hardware test checklist](doc/release-checklist.md)
-
-## Download and run
-
-1. Download the **KinectV2-preview-x64** artifact. GitHub may require sign-in. Extract the Actions download and the inner portable ZIP to a writable folder.
-2. Keep all executables, DLLs and notices together. Optionally run `.\Verify-Portable.ps1` in PowerShell from that freshly extracted directory.
-3. Connect a powered Kinect v2 directly to a compatible USB 3 port and configure the Windows USB driver if required (see below).
-4. Run **KinectV2Viewer.exe**, refresh the sensor list, select **CPU**, and click **Start**.
-5. Click **Stop** before disconnecting when possible.
-
-The application does not require an installer, Visual Studio, Kinect SDK, Python, .NET installation, vcpkg or a runtime DLL downloader. It bundles its user-mode libraries; Windows and a correctly configured USB system driver are still required.
-
-## Current state
-
-The [verified test candidate](https://github.com/jn90z/libfreenect2/actions/runs/50403498261) is commit [77f3195](https://github.com/jn90z/libfreenect2/commit/77f31957be6573be3a97c2ce328027d91ba3d5a0).
+**Last verified code baseline:** [`82872c3`](https://github.com/jn90z/libfreenect2/commit/82872c328a3e76528b5fe70b4462dc6c9ee2e6f2) — geometry-only multi-marker freehand pose fitting, tracking loss/reacquisition, automatic coarse viewpoint classification, independent fixture/ROI coordinates and replay telemetry.
 
 | Validation | Status |
 | --- | --- |
-| Windows x64 Release build and CTest | 10/10 passed |
-| Linux Release build and CTest | 13/13 passed |
-| Portable ZIP integrity and x64 DLL import audit | Passed |
-| Hidden-window viewer playback and controls self-test | Passed |
-| Real Kinect v2 capture, reconnect and sustained performance | Pending |
-| Clean Windows 10/11 validation | Pending |
-| Optional GPU hardware validation | Pending |
+| Windows x64 CI | Passed |
+| Linux CI | Passed |
+| Native scan regression tests | Passed |
+| Synthetic serial/prefetched CFSCAN 3 replay equivalence | Passed locally |
+| Live automatic marker detection and reconstruction | Not implemented |
+| Physical Kinect, macro camera and fixture accuracy testing | Pending |
+| Laptop GPU and sustained resource benchmarking | Pending |
 
-Feature development is paused for physical testing. This is not a stable release, and the automated tests do not prove hardware compatibility or frame-rate performance. Record results using the [release checklist](doc/release-checklist.md) and include the tested source commit and artifact.
+[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/50971856352) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/50971856352/artifacts/17511107775) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
 
-## Viewer features
+The verified Actions artifact was 2,788,803 bytes (~2.66 MiB compressed, not the installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
 
-- Live RGB (1920 × 1080), depth and infrared (512 × 424), and factory-registered color.
-- Sensor selection, firmware information, complete-frame FPS, sequence gaps, rejected frames and bounded automatic reconnect.
-- Interactive colored 3D point cloud and frozen two-point measurements using factory calibration (engineering estimates, not certified metrology).
-- BMP snapshot images, PFM floating-point depth maps in millimeters and PLY colored point clouds in meters.
-- Lossless K2REC v2 recording with checksummed Zstandard compression and sensor-free replay; legacy raw v1 recordings remain readable. Pause, step and seek. Use a fast SSD with ample space; incompressible recording can approach 18 GB/min at 30 FPS.
-- Exposure presets, independent depth filters, depth range settings and portable preferences.
+**Next implementation target:** Phase 2 — persistent camera intrinsics/calibration and synchronized RGB/depth marker detection adapter. Implement a testable offline image-to-marker observation path first; then connect it to live capture. Do not assume the existing tracker detects markers in images.
 
-The standard package includes CPU processing. OpenGL is available through the separate **Protonect** reference utility; OpenCL/CUDA are optional source-build paths and are not included in the standard ZIP. Protonect is not required to launch the native viewer. Body tracking, Metal and firmware updates are not implemented.
+## Development roadmap and TODOs
 
-See [the portable guide](PORTABLE.md) for operating details, formats, diagnostics and limitations.
+A checked item indicates an implemented scope backed by code or documented verification; it does not imply physical validation. Unchecked items remain open. Phases overlap: existing manual inspection and local catalog features provide useful early functionality while the acquisition/reconstruction pipeline is developed.
 
-## Portable package
+### Phase 0 — Native portable Kinect foundation (hardware validation pending)
 
-The verified example contains 40 inventoried files totaling 5,273,442 bytes (excluding the manifest). The outer Actions artifact is 1,949,590 bytes, about 1.86 MiB. Sizes vary by build.
+- [x] Preserve upstream Kinect v2 capture, factory registration and native C++17 portable viewer.
+- [x] Support RGB, infrared, depth, point clouds, measurement, capture and compressed recording/replay.
+- [x] Add CPU-compatible standard builds, bundled user-mode DLLs, package integrity checks and automated Windows/Linux CI.
+- [x] Add adaptive point-cloud display density, CPU fallback at backend initialization and local hardware inventory.
+- [ ] Validate real Kinect v2 capture, reconnect, USB drivers, clean Windows 10/11 and sustained resource use on engineering laptops.
+- [ ] Validate optional OpenCL/CUDA depth backends on physical supported GPUs; standard builds remain CPU-compatible.
 
-- KinectV2Viewer.exe, Protonect.exe and freenect2.dll.
-- libusb, TurboJPEG, GLFW, Zstandard, transitive DLLs and app-local Microsoft Visual C++ runtime.
-- Documentation, original licenses and third-party notices.
-- PACKAGE-MANIFEST.json, dependency-versions.txt, dependency-imports.txt and Verify-Portable.ps1.
+### Phase 1 — Manual inspection, local catalog and registered scan foundation (implemented preview)
 
-CI verifies the exact extracted ZIP, hashes and x64 normal/delay-load DLL imports, exercises missing/corrupt-file rejection and runs both executable smoke tests without development-tool paths. Integrity verification is not digital signing; driver/OS/GPU compatibility still requires physical testing. GitHub Actions artifacts expire; use the [workflow](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml) to locate newer successful builds.
+- [x] Native Windows ComponentFinder GUI: import top/bottom photos, calibrate image scale, mark components, edit reference designators and attach additional evidence.
+- [x] Save/reopen inspection projects and export CSV BOM with unknown and unverified identities preserved.
+- [x] Provide vendor-neutral package hints and basic 3/4-digit/R-decimal resistor marking hints.
+- [x] Create a private SQLite catalog with nominal package templates, local TSV imports and approved reference geometry/crops.
+- [x] Inventory authorized local DipTrace and other CAD files; optional binary STL bounds for confirmed millimeter/Z-up models.
+- [x] Rank measured package/CAD candidates by geometry; operator can select candidate manufacturer/MPN without auto-verifying it.
+- [x] Register captured PLY frames with rigid manual three-anchor pose; export observed cloud, planar coverage CSV/BMP and completion JSON.
+- [x] Store versioned fixture ID/revision, measured marker layout, board-plane offset and independent ROI origin in reusable profiles.
+- [x] Fit rigid camera pose from multiple externally identified 3D marker centers; reject inconsistent, missing/degenerate or mirrored evidence.
+- [x] Report acquisition, tracking loss and reacquisition in replay; skip unreliable poses without integrating stale data.
+- [x] Assign coarse session viewpoint IDs by camera direction (initial 20° separation; zoom along the same ray does not add a view).
+- [x] Bound voxel/point budgets; optional single-frame decode prefetch, timings and synthetic regression tests.
+- [ ] Physically validate measured fixture, board height compensation, metric repeatability and package-scale uncertainty.
 
-## Hardware and driver setup
+### Phase 2 — Automatic calibrated acquisition and freehand tracking (next)
 
-- Kinect **v2** with its powered Windows/USB adapter and a compatible USB 3 controller. USB 2 is not supported.
-- Windows 10/11 x64 is the intended viewer target. Windows Server 2022 and Ubuntu 24.04 are the CI build environments.
-- Kinect v1 / Xbox 360 owners should use [libfreenect](https://github.com/OpenKinect/libfreenect).
+- [ ] Define durable per-camera profiles: sensor identity, image dimensions, intrinsics, distortion and calibration revision/date.
+- [ ] Integrate OpenCV ArUco/ChArUco recognition with measured marker IDs and a known dictionary, using reproducibly pinned dependencies.
+- [ ] Convert synchronized color/depth detections into measured depth-camera correspondences (or calibrated image pose with correct extrinsics); quality-gate reprojection and metric residuals.
+- [ ] Prove the detector-to-pose path with synthetic/recorded fixtures, including partial visibility, glare, oblique views, missing markers and wrong correspondence.
+- [ ] Implement a native capture/replay interface with immutable frame buffers, timestamps, source IDs, calibration version and registration status.
+- [ ] Connect live Kinect capture directly to ComponentFinder; allow freehand movement, changing distance and orientation without a fixed camera.
+- [ ] Connect calibrated macro/USB camera and still-image sources; distinguish their measurement resolution and camera transforms.
+- [ ] Add bounded acquisition queues, cancellation, frame-drop counters and independent preview/evidence handling.
+- [ ] Add project-local keyframe storage, resumable scan state and recovery/checkpointing.
+- [ ] Add tracking continuity, live relocalization and per-surface viewing/uncertainty tracking; evaluate existing RGB-D odometry/ICP rather than reinventing SLAM.
+- [ ] **Acceptance gate:** Same calibrated recorded frames and live path yield equivalent registration; tracking loss never changes the retained model.
 
-### Windows USB driver
+### Phase 3 — Real-time reconstruction, guided scanning and performance
 
-The portable ZIP does not install or modify system drivers. The Windows driver requests the UsbDk backend through libusb.
+- [ ] Evaluate a pinned, optional Open3D or equivalent native reconstruction backend with CPU fallback and verified redistribution terms.
+- [ ] Implement RGB-D fusion (TSDF or equivalent), measured surface/mesh generation and incremental texture updates.
+- [ ] Integrate a responsive native 3D display with coverage, tracking state and missing/uncertain surface overlays.
+- [ ] Add next-best-view/rescan requests and configurable scan-completion criteria based on independent evidence and diminishing improvement.
+- [ ] Preserve unknown/occluded regions; never fill unseen geometry as verified or confuse CAD candidates with measured surfaces.
+- [ ] Add bounded asynchronous CPU/GPU scheduling, frame-time and memory budgets, throttling and device-loss recovery; prioritize responsive UI over analyzing every preview frame.
+- [ ] Benchmark sustained acquisition, rendering, reconstruction and thermal behavior on actual laptop CPU/GPU hardware.
+- [ ] **Acceptance gate:** Calibrated physical board/model is repeatable within measured uncertainty; repeated near-identical images cannot falsely establish completeness.
 
-1. Obtain UsbDk through its [official releases](https://github.com/daynix/UsbDk/releases) and follow its installation guidance; administrator privileges may be needed.
-2. Connect the powered Kinect v2 and refresh the sensor list.
-3. If UsbDk is unsuitable, the original project documents libusbK via [Zadig](https://zadig.akeo.ie/). Follow [upstream driver instructions](https://github.com/OpenKinect/libfreenect2#installation) carefully. Do not configure both alternative approaches simultaneously or replace unrelated USB device drivers.
+### Phase 4 — PCB segmentation, component measurements and OCR
 
-## Troubleshooting
+- [ ] Identify board plane, outline, mounting holes and panelized/irregular boards; establish board coordinates and top/bottom flip transform.
+- [ ] Rectify and stitch calibrated macro imagery in physical coordinates, including distortion and scale uncertainty.
+- [ ] Automatically propose physical component instances using height, outline, texture, terminals, pitch and image features.
+- [ ] Track same instance across views without duplication; allow operator split/merge/corrections.
+- [ ] Distinguish resistors, capacitors, LEDs, diodes, ICs, connectors and soldered mechanical parts; retain ambiguous classes.
+- [ ] Identify package families and dimensions (0402/0603/0805/1206 etc.) with measurement uncertainty; do not infer tiny package dimensions solely from Kinect depth.
+- [ ] Add offline OCR for silkscreen/refdes and component markings; combine multiple views/rotations and operator corrections.
+- [ ] Expand resistor code interpretation (including EIA-96); avoid guessing values for unmarked components.
+- [ ] **Acceptance gate:** Compare detected locations, package dimensions, pin counts/pitch and OCR with ground-truth representative boards and known reference samples.
 
-- **No sensor:** check adapter power, direct USB 3 connection, driver configuration and whether another application holds the device.
-- **DLL error:** extract the complete ZIP; do not download random DLLs from third-party sites.
-- **GPU error:** select CPU. `Protonect --list-pipelines` indicates compiled support, not GPU availability.
-- **Timeout or disconnect:** Stop, reconnect, then Refresh. Auto reconnect retries the same sensor within a bounded limit; recording is finalized instead of automatically restarted.
+### Phase 5 — Local CAD library, progressive intelligence and private enrichment
 
-When reporting a test outcome, include Windows version, USB controller/driver, selected backend, build ID, status messages and reproduction steps.
+- [ ] Parse/tessellate authorized STEP/STP/IGES models; support DXF outlines and additional STL formats with explicit units and orientation.
+- [ ] Build searchable geometry descriptors: body bounds, silhouettes, visible shape, pin pitch/count, mounting height and feature signatures.
+- [ ] Compare scanned, soldered component geometry with only the observable regions of reference models.
+- [ ] Add local visual similarity matching using stored approved crops, OCR, geometry and package classes.
+- [ ] Rank competing package/manufacturer/MPN candidates with supporting and contradicting evidence; update rankings as observations arrive.
+- [ ] Confirm, reject or correct candidates through operator feedback; reuse approved learning across projects without silently promoting guesses to verified facts.
+- [ ] Support authorized local manufacturer drawings/catalog imports and public bulk updates with provenance, versioning and deduplication.
+- [ ] Evaluate permitted Component Search Engine access or authorized model imports; no automatic scraping or upload of scan-derived queries.
+- [ ] Add database backup/restore, migrations, integrity checks and controlled sharing between authorized engineering workstations.
+- [ ] **Acceptance gate:** Approved learning improves subsequent known-board results without corrupting previous projects or conflating lookalike manufacturers/values.
 
-## Source and branches
+### Phase 6 — Dynamic BOM, engineering handoff and production readiness
 
-| Branch | Purpose |
+- [ ] Synchronize live board map, physical instance selection, ranked candidate lists, marking evidence and editable BOM.
+- [ ] Allow engineers to resolve ambiguity (e.g. Wago vs TE vs BJB) or leave exact manufacturer/MPN unknown.
+- [ ] Group BOM by verified identity and physical quantity; maintain distinct unresolved candidates and board locations.
+- [ ] Export preliminary and reviewed BOM/coordinate reports, measured 3D model and evidence packages with unknown fields explicit.
+- [ ] Evaluate DipTrace and Plex-compatible export/import formats.
+- [ ] Validate actual engineering workflow against known PCB assemblies; measure accuracy, operator corrections and time saved.
+- [ ] Finalize portable dependency packaging, license notices, practical installation/operating documentation and physical release checklist.
+- [ ] Release only after hardware, performance, reliability and user acceptance gates are met.
+
+## Architecture and design constraints
+
+| Layer | Design |
 | --- | --- |
-| master | Maintained default branch; hardware-testing preview |
-| modernization/portable-kinect-v2 | Preserved verified development snapshot |
-| archive/original-master | Original fork baseline before modernization |
+| Acquisition | Kinect RGB/depth for coarse geometry, macro/still imagery for fine detail; freehand camera movement around stationary PCB |
+| Calibration | Measured fixture/marker layout, per-camera intrinsics, pose quality checks, known metric scale |
+| Reconstruction | Progressively registered measured 3D geometry, later volumetric fusion and guided coverage |
+| Perception | Board segmentation, local OCR and calibrated package/terminal measurements |
+| Knowledge | Private SQLite catalog, authorized DipTrace/local CAD/drawings, operator-approved learning |
+| Review | Physical instance identity, evolving candidates, evidence and verified/unknown BOM fields |
+| Resources | CPU-compatible baseline, optional GPU acceleration, bounded memory/queues, responsive UI |
+| Privacy | Offline-first, no proprietary data sent out, no required account/cloud service |
 
-See the [build and development guide](doc/build-and-development.md), [driver change summary](doc/driver-changes.md), [modernization audit](doc/modernization-audit.md) and [GitHub Actions workflow](.github/workflows/modern-build.yml). The native Win32 viewer is Windows-only; Linux builds the driver and Protonect. macOS and legacy platform validation are outside the current test matrix.
+The proposed physical fixture is a repurposed 29 × 59-inch stencil tube frame with a matte, appropriately grounded ESD-safe scanning surface and known fiducials. Measure the usable opening, flatness, marker placement and board-plane offsets; nominal frame size is not a calibrated gauge. Keep the board stationary and move the camera freely. Kinect v2 alone is not a precision microscope or electrical measurement instrument.
+
+For example, geometry may support **2835 LED**, **0603 resistor** or a connector family without establishing exact manufacturer, electrical rating or part number. Silkscreen and markings help narrow candidates, but do not substitute for engineering verification.
+
+## Try the current portable preview
+
+1. Download the successful ComponentFinder preview artifact above or from the [Actions workflow](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml). Extract both the Actions download and inner portable ZIP to a writable private directory.
+2. Keep all executables, DLLs and notices together. Optionally run `Verify-Portable.ps1` in the freshly extracted folder.
+3. Open `ComponentFinder.exe` to inspect existing board photographs; no camera is required for this workflow.
+4. Connect a powered Kinect **v2** directly to compatible USB 3 and configure the Windows USB driver as needed. See [PORTABLE.md](PORTABLE.md). Use KinectV2Viewer for live capture, measurement, PLY snapshots and K2REC replay. The native viewer does not depend on Protonect.
+5. Use authorized local models and a private workspace. Do not commit the created SQLite catalog, project files, photos, CAD assets, recordings or results to Git.
+
+Examples (run in the extracted folder; paths are placeholders):
+
+```powershell
+.\Start-ComponentFinder.ps1
+.\Start-ComponentFinder.ps1 -Capture
+.\Start-ComponentFinder.ps1 -Hardware
+.\Start-ComponentFinder.ps1 -ScanManifest 'C:\PrivateScans\board.cfscan' -ScanOutput 'C:\PrivateScans\board-result'
+.\Index-ComponentModels.ps1 -Root 'C:\Program Files\DipTrace\models3d' -Source 'DipTrace local library' -OutputTsv 'C:\PrivateScans\diptrace-models.tsv'
+```
+
+The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 is not an automatic image detector or live reconstruction pipeline. CLI outputs are observed registered points and planar coverage, not a watertight model or a completed BOM.
+
+The Windows package bundles user-mode dependencies, not Windows system USB drivers. There is no required runtime downloader, installer, Kinect SDK, Python or development toolchain. Driver setup can require administrator access. See [portable and driver setup](PORTABLE.md).
+
+## Engineering handoff — start here in a new session
+
+This README is the living development checkpoint. For each commit, update the applicable checklist items, describe the change and record the next actionable task, actual validation and unresolved limitations. Do not mark a feature complete solely because it is planned or scaffolded. Keep the last verified CI/code baseline separate from an unverified new commit. See [AGENTS.md](AGENTS.md).
+
+Before resuming:
+1. Read this README, [AGENTS.md](AGENTS.md), [engineering architecture](doc/component-finder-architecture.md) and the [operator workflow](doc/component-finder.md).
+2. Inspect the actual current head of `component-finder` and the latest CI run, not the default branch or an old conversation.
+3. Work on the first relevant open task in the current phase. Preserve existing features, type safety, documented public interfaces, offline/privacy boundaries and CPU fallback.
+4. Add regression tests, meaningful explanatory code comments and relevant usage/architecture docs. Commit the README changes **with** the implementation, not as an afterthought.
+5. Verify CI as available and report pending physical testing honestly. Never commit authorized or confidential reference libraries or board samples.
+
+### Source map
+
+| Path | Purpose |
+| --- | --- |
+| `examples/KinectV2Viewer.cpp` | Native capture/replay, measurements and point-cloud UI |
+| `examples/component_finder/ComponentFinder.cpp` | Manual inspection, candidate review and BOM GUI |
+| `examples/component_finder/project.h` | Component identities, observations, calibration and BOM |
+| `examples/component_finder/catalog.h`, `model_library.h` | SQLite catalog, local CAD inventory and ranked matching |
+| `examples/component_finder/fixture_profile.h`, `pose_tracking.h` | Persistent gauge/ROI and rigid multi-marker pose tracking |
+| `examples/component_finder/scan_session.h`, `scan_io.h` | Bounded registered cloud, planar coverage, manifests and evidence exports |
+| `examples/component_finder/ComponentFinderScan.cpp` | Offline scan CLI and hardware/performance diagnostics |
+| `tests/`, `.github/workflows/modern-build.yml` | Regression tests, portable build and CI |
+
+Additional documentation: [Kinect portable guide](PORTABLE.md), [engineering architecture and formats](doc/component-finder-architecture.md), [ComponentFinder usage and privacy](doc/component-finder.md), [build guide](doc/build-and-development.md), [hardware checklist](doc/release-checklist.md), [driver changes](doc/driver-changes.md), [modernization audit](doc/modernization-audit.md).
 
 ## Credits and licensing
 
-This fork retains the original OpenKinect contributors, copyright notices, [CONTRIB](CONTRIB), [Apache 2.0](APACHE20) and [GPL 2.0](GPL2) license texts. The original dual-license terms (Apache 2.0 or GPL 2.0, as applicable to the source) remain unchanged; bundled third-party and Microsoft runtime components retain their own terms and notices. See [CREDITS.md](CREDITS.md) for attribution, academic citations and related projects.
+This independent fork preserves upstream OpenKinect contributors, copyright notices, [CONTRIB](CONTRIB), [Apache 2.0](APACHE20) and [GPL 2.0](GPL2) license texts. The original dual-license terms (Apache 2.0 or GPL 2.0 as applicable to the source) remain unchanged. Bundled third-party and Microsoft runtime components retain their own terms and notices. See [CREDITS.md](CREDITS.md) for attribution, academic citations and related projects.
 
-The modernization and native viewer are maintained by Joseph Niksa. This is an independent fork, not an official Microsoft or OpenKinect release.
+Planned OpenCV, Open3D, Open CASCADE and Tesseract integrations are not claimed as shipped dependencies. Review license/redistribution terms and credit upstream software and research as each is integrated. DipTrace and other third-party models are operator-provided local references, not bundled assets. ComponentFinder is not an official Microsoft, DipTrace or OpenKinect release.

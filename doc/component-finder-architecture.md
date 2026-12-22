@@ -1,13 +1,13 @@
 # ComponentFinder engineering architecture and implementation backlog
 
-Maintainer: Joseph Niksa. This branch is a PCB reverse-engineering application; the upstream Kinect v2 driver remains a separate reusable dependency. Development is offline-first. Use only authorized, local model data. Do not include customer boards, photographs, CAD assets or project files in Git.
+Maintainer: Joseph Niksa. This branch is a PCB reverse-engineering application; the upstream Kinect v2 driver remains a separate reusable dependency. Development is offline-first. The [root README](../README.md) is the authoritative current phase checklist and handoff; keep this detailed backlog synchronized with completed scope. Use only authorized, local model data. Do not include customer boards, photographs, CAD assets or project files in Git.
 
 ## System boundaries and decisions
 
 | Layer | Responsibility | Implementation now |
 | --- | --- | --- |
 | Acquisition | Timestamped color, IR and metric depth; ownership and lifetime | Existing libfreenect2 + KinectV2Viewer, PLY snapshots and recording/replay |
-| Calibration | Intrinsics, distortion, fixture fiducials and per-frame pose | Existing factory calibration; manual three-anchor rigid fixture pose in scan core |
+| Calibration | Intrinsics, distortion, fixture fiducials and per-frame pose | Existing factory calibration; manual three-anchor and measured multi-marker rigid poses, versioned fixture geometry; no automatic detector yet |
 | Registered scan | Bounded frame processing, coverage and observed geometry | Native C++17 scan session and CLI |
 | Reconstruction | Robust tracking, volumetric fusion, mesh and visibility | Planned Open3D adapter; existing registered cloud is NOT fused mesh |
 | PCB interpretation | Board plane, outlines, component instances, silkscreen association | Manual image observations; automated segmentation planned |
@@ -22,7 +22,9 @@ Prefer reuse over writing new general-purpose computer vision or reconstruction 
 - `examples/component_finder/project.h`: inspection identities, observations, scale, validation and BOM export.
 - `examples/component_finder/catalog.h`: SQLite migrations, package models, approved crops and CAD reference inventory.
 - `examples/component_finder/model_library.h`: candidate geometry evidence and ranking, no manufacturer inference from dimensions.
-- `examples/component_finder/scan_session.h`: fixture profile, coordinate transform, coverage grid, bounded registered sample cloud.
+- `examples/component_finder/scan_session.h`: coordinate transform, coverage grid, bounded registered sample cloud.
+- `examples/component_finder/fixture_profile.h`: versioned fixture geometry, board-plane and independent ROI offsets.
+- `examples/component_finder/pose_tracking.h`: measured multi-marker rigid pose fitting, residual gate, coarse direction-based view IDs and tracking state.
 - `examples/component_finder/scan_io.h`: versioned manifest, strict Kinect viewer PLY adapter, CSV/BMP/PLY/JSON adapters.
 - `examples/component_finder/ComponentFinderScan.cpp`: native offline scan command line. Runs without Kinect hardware for recorded/synthetic data.
 - `examples/component_finder/ComponentFinder.cpp`: operator inspection and CAD candidate review GUI.
@@ -33,7 +35,7 @@ Prefer reuse over writing new general-purpose computer vision or reconstruction 
 
 Camera-space samples use meters, +X right, +Y down, +Z forward (factory Kinect depth-camera frame). The fixture-space origin is on the chosen PCB surface, +X and +Y follow two orthogonal marker baselines, +Z points outward toward the camera. Internal coverage calculations use millimeters; exported registered PLY uses meters. Frame alignment must be a rigid transform, not a rescaling to force known dimensions to agree. Three anchors must correspond to known physical gauge points. Legacy manifests require the board reference plane; version 2 manifests can apply a measured constant offset from the gauge plane to the board reference plane.
 
-The first scan module records measured samples only, within a rectangular ROI and a height interval. A coarse grid records distinct operator-assigned viewpoint IDs per cell. Repeated frames using the same ID do not increase view count. Red = no samples; amber = observed but insufficient distinct views; green = configured view-count target satisfied. Green is **not** proof of true surface completeness, measurement accuracy or identity. Occluded regions remain unknown. Side A and side B must be separate manifests until a calibrated flip transform is implemented. Returned PLY is a registered downsampled cloud of observed points, not a reconstructed mesh.
+The first scan module records measured samples only, within a rectangular ROI and a height interval. A coarse grid records distinct viewpoint IDs per cell, operator-assigned for older manifests and derived from coarse camera directions for CFSCAN 3. Repeated frames using the same ID do not increase view count. Red = no samples; amber = observed but insufficient distinct views; green = configured view-count target satisfied. Green is **not** proof of true surface completeness, measurement accuracy or identity. Occluded regions remain unknown. Side A and side B must be separate manifests until a calibrated flip transform is implemented. Returned PLY is a registered downsampled cloud of observed points, not a reconstructed mesh.
 
 Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/voxels, 256 input frames, 64 viewpoint IDs). The current in-memory prototype is bounded but not optimized for full-size high-resolution scans; future storage must stream keyframes and use chunked spatial indexing. Do not choose a voxel size finer than the actual measurement uncertainty and interpret it as physical resolution.
 
@@ -118,7 +120,7 @@ Second line fields, in order: side, ROI width mm, ROI height mm, grid cell mm, X
 
 Alternatively use `Start-ComponentFinder.ps1 -ScanManifest <manifest> -ScanOutput <new-output-folder>`. Choose a new output directory whose parent already exists. The tool reports increasing coverage after each accepted frame. Open `coverage.bmp` to inspect missing areas, `coverage.csv` for cell metrics, `registered.ply` in a local 3D viewer, and `summary.json` for status. A PLY export from this command is fixture-space output, not a Kinect camera-space input. If the command fails during writing, the new output folder may contain partial files; absence of a successful return means the output is not accepted. No original files are overwritten.
 
-This first slice is deliberately a replayable, manual-registration foundation. It does not yet produce a board mesh, automatically register live views, measure tiny SMD packages from Kinect depth, or fill the ComponentFinder BOM from the scan. Those are later acceptance gates, not claimed functionality.
+This first slice is deliberately a replayable registration foundation (manual anchors or externally measured marker correspondences). It does not yet produce a board mesh, automatically register live views, measure tiny SMD packages from Kinect depth, or fill the ComponentFinder BOM from the scan. Those are later acceptance gates, not claimed functionality.
 
 ## Performance, GPU and resource ownership
 
