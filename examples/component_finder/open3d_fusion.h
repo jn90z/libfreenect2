@@ -1,0 +1,59 @@
+#pragma once
+// Experimental CPU-only integration via Open3D (MIT):
+// https://github.com/isl-org/Open3D, pinned to 0.18.0 in CMake.
+// This interpolated mesh is NOT the independent measured-consensus evidence.
+#include "fusion_input.h"
+#include <open3d/camera/PinholeCameraIntrinsic.h>
+#include <open3d/geometry/RGBDImage.h>
+#include <open3d/geometry/TriangleMesh.h>
+#include <open3d/io/TriangleMeshIO.h>
+#include <open3d/pipelines/integration/UniformTSDFVolume.h>
+#include <cstring>
+
+namespace component_finder::scan {
+class Open3DFusion {
+  Fixture fixture_;
+  FusionGrid grid_;
+  open3d::pipelines::integration::UniformTSDFVolume volume_;
+  size_t frames_=0;
+public:
+  Open3DFusion(Fixture f,double voxel_mm):fixture_(f),grid_(planFusionGrid(f,voxel_mm)),
+    volume_(grid_.length_m,grid_.resolution,grid_.truncation_m,
+      open3d::pipelines::integration::TSDFVolumeColorType::RGB8,
+      Eigen::Vector3d(grid_.origin_m.x,grid_.origin_m.y,grid_.origin_m.z)){}
+  const FusionGrid &grid()const{return grid_;}
+  size_t frames()const{return frames_;}
+  void add(const CameraProfile &camera,const RegisteredFrame &frame,const AnchorTriplet &anchors){
+    auto input=prepareFusionInput(fixture_,camera,frame,anchors);
+    if(!input.valid_pixels)return;
+    if(frames_>=max_fusion_frames)throw std::runtime_error("Fusion frame budget exhausted; no mesh published");
+    open3d::geometry::RGBDImage image;
+    image.color_.Prepare(int(live_width),int(live_height),3,1);
+    image.depth_.Prepare(int(live_width),int(live_height),1,4);
+    std::memcpy(image.color_.data_.data(),input.rgb.data(),input.rgb.size());
+    std::memcpy(image.depth_.data_.data(),input.depth_m.data(),input.depth_m.size()*sizeof(float));
+    const open3d::camera::PinholeCameraIntrinsic intrinsics(int(live_width),int(live_height),
+      input.fx,input.fy,input.cx,input.cy);
+    Eigen::Matrix4d extrinsic;
+    for(int r=0;r<4;++r)for(int c=0;c<4;++c)extrinsic(r,c)=input.world_to_camera[size_t(r*4+c)];
+    volume_.Integrate(image,intrinsics,extrinsic);
+    ++frames_;
+  }
+  std::shared_ptr<open3d::geometry::TriangleMesh> extract(){
+    auto mesh=volume_.ExtractTriangleMesh();
+    if(!mesh)throw std::runtime_error("No fusion mesh");
+    // Remove triangles extending beyond ROI, then orphan vertices. Never
+    // close holes or fill occluded regions with guessed component geometry.
+    std::vector<bool> remove(mesh->triangles_.size(),false);
+    for(size_t i=0;i<remove.size();++i)for(int c=0;c<3;++c){
+      const auto &v=mesh->vertices_.at(size_t(mesh->triangles_[i][c]));
+      if(!insideFusionRoi(fixture_,{v.x()*1000,v.y()*1000,v.z()*1000}))remove[i]=true;
+    }
+    mesh->RemoveTrianglesByMask(remove);
+    mesh->RemoveUnreferencedVertices();
+    if(mesh->triangles_.empty())throw std::runtime_error("No surface triangles within ROI");
+    mesh->ComputeVertexNormals();
+    return mesh;
+  }
+};
+} // namespace component_finder::scan

@@ -168,3 +168,27 @@ Repeated same-view frames cannot increase the independent view count.
 This is an interim quality-filtered point cloud, not a mesh, precision
 measurement certificate or ready-to-identify component model. See
 [consensus design and tunable thresholds](component-finder-architecture.md#post-capture-measured-surface-consensus-phase-3-intermediate).
+
+
+### Experimental mesh (developer source build only)
+
+With OpenCV 4.6.0 and the Open3D 0.18.0 C++ SDK installed, reconfigure the
+existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
+`-DCOMPONENT_FINDER_OPEN3D=ON`. Point `Open3D_DIR` at the SDK CMake config
+if required. Build `ComponentFinderMesh` and run its conditional CTest
+`component_mesh_synthetic` before attempting physical scans. Neither the SDK
+build nor the mesh test has been verified yet; the normal portable ZIP is
+unchanged and does not contain this tool.
+
+```text
+ComponentFinderMesh result/evidence mesh-result --voxel-mm 5
+```
+
+Only use a finalized private archive. Select a new output folder. In addition
+to the normal measured-consensus reports, this attempts to emit
+`experimental_mesh.ply`, with coordinates in meters. The 8M cubic-grid voxel
+and 256 integrated-frame limits reject oversized jobs. Long boards may need a
+smaller ROI or explicitly coarser voxel size until tiled reconstruction is
+implemented. The output is an experimental interpolated surface, not verified
+geometry, not a scan-completeness certificate, and not sufficient for automatic
+part identification. No data is sent out.

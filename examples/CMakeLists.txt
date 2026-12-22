@@ -99,7 +99,11 @@ install(TARGETS ComponentFinderScan DESTINATION bin)
 
 # Optional experimental native marker adapter, isolated from the portable
 # baseline. Pin the API version used in CI; do not bundle OpenCV DLLs yet.
+option(COMPONENT_FINDER_OPEN3D "Build experimental offline Open3D CPU mesh finalizer" OFF)
 option(COMPONENT_FINDER_OPENCV "Build experimental OpenCV marker observer" OFF)
+if(COMPONENT_FINDER_OPEN3D AND NOT COMPONENT_FINDER_OPENCV)
+  message(FATAL_ERROR "COMPONENT_FINDER_OPEN3D requires COMPONENT_FINDER_OPENCV")
+endif()
 if(COMPONENT_FINDER_OPENCV)
   find_package(OpenCV 4.6.0 EXACT REQUIRED COMPONENTS core imgproc aruco)
   add_executable(ComponentFinderObserve component_finder/ComponentFinderObserve.cpp
@@ -133,6 +137,18 @@ if(COMPONENT_FINDER_OPENCV)
   target_link_libraries(ComponentFinderFinalize PRIVATE ${OpenCV_LIBS} Threads::Threads)
   if(MINGW)
     target_link_options(ComponentFinderFinalize PRIVATE -municode)
+  endif()
+  if(COMPONENT_FINDER_OPEN3D)
+    find_package(Open3D 0.18.0 EXACT CONFIG REQUIRED)
+    add_executable(ComponentFinderMesh component_finder/ComponentFinderFinalize.cpp
+      component_finder/fusion_input.h component_finder/open3d_fusion.h)
+    target_compile_features(ComponentFinderMesh PRIVATE cxx_std_17)
+    target_compile_definitions(ComponentFinderMesh PRIVATE CF_OPEN3D_FUSION=1)
+    target_include_directories(ComponentFinderMesh PRIVATE ${OpenCV_INCLUDE_DIRS})
+    target_link_libraries(ComponentFinderMesh PRIVATE Open3D::Open3D ${OpenCV_LIBS} Threads::Threads)
+    if(MINGW)
+      target_link_options(ComponentFinderMesh PRIVATE -municode)
+    endif()
   endif()
   # No install rule until Windows dependency and notice packaging is validated.
 endif()

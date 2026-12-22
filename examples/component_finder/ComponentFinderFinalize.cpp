@@ -4,6 +4,9 @@
 #include "keyframe_archive.h"
 #include "aruco_observer.h"
 #include "consensus_io.h"
+#ifdef CF_OPEN3D_FUSION
+#include "open3d_fusion.h"
+#endif
 #include <charconv>
 #include <iostream>
 
@@ -74,6 +77,12 @@ int selfTest(){
   if(state.find("\"ready_for_automatic_identification\": false")==std::string::npos||
      state.find("\"frames_with_roi_samples\": 2")==std::string::npos)
     throw std::runtime_error("Synthetic finalization state invalid");
+#ifdef CF_OPEN3D_FUSION
+  if(state.find("\"mesh_is_verified_geometry\": false")==std::string::npos||
+     state.find("\"mesh_frames\": 2")==std::string::npos||
+     !std::filesystem::is_regular_file(root/"result"/"experimental_mesh.ply"))
+    throw std::runtime_error("Synthetic archive did not produce mesh");
+#endif
   return 0;
 }
 int run(const std::vector<std::filesystem::path> &args){
@@ -81,9 +90,17 @@ int run(const std::vector<std::filesystem::path> &args){
     try{return selfTest();}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
   }
   if(args.size()==1&&args[0]=="--help"){
+#ifdef CF_OPEN3D_FUSION
+    std::cout<<"ComponentFinderMesh <finalized-evidence-folder> <new-output-folder>\n"
+#else
     std::cout<<"ComponentFinderFinalize <finalized-evidence-folder> <new-output-folder>\n"
+#endif
       <<"  [--voxel-mm 0.5..100] [--min-views 2..64] [--max-spread-mm N] [--max-pairs N]\n"
-      <<"Offline equal-view surface consensus; derived observed points, not a final mesh or BOM.\n";return 0;
+      <<"Offline equal-view surface consensus; derived observed points, not a final model or BOM.\n";
+#ifdef CF_OPEN3D_FUSION
+    std::cout<<"ComponentFinderMesh adds an experimental CPU TSDF mesh (8M voxel, 256 integrated-frame caps).\n";
+#endif
+    return 0;
   }
   if(args.size()<2){std::cerr<<"Use --help for usage.\n";return 2;}
   try{
@@ -93,6 +110,9 @@ int run(const std::vector<std::filesystem::path> &args){
     const auto config=options(args,reader.fixture().fixture);
     SurfaceConsensus model(reader.fixture().fixture,config);
     PoseTracker tracker(reader.fixture());
+#ifdef CF_OPEN3D_FUSION
+    Open3DFusion fusion(reader.fixture().fixture,config.voxel_mm);
+#endif
     size_t processed=0,rejected=0;
     std::ostringstream frames;frames.imbue(std::locale::classic());frames<<std::setprecision(8);
     frames<<"frame_index,marker_count,state,view_id,rms_mm,max_error_mm,roi_points\n";
@@ -102,7 +122,12 @@ int run(const std::vector<std::filesystem::path> &args){
       const auto obs=detectFixtureMarkers(reader.fixture(),reader.camera(),gray,f.depth_mm);
       const auto tracking=tracker.update(obs);
       size_t accepted=0;
-      if(tracking.pose)accepted=model.addFrame(sampleRectifiedKinect(reader.camera(),f),tracking.pose->anchors,tracking.view_id);
+      if(tracking.pose){
+        accepted=model.addFrame(sampleRectifiedKinect(reader.camera(),f),tracking.pose->anchors,tracking.view_id);
+#ifdef CF_OPEN3D_FUSION
+        fusion.add(reader.camera(),f,tracking.pose->anchors);
+#endif
+      }
       else ++rejected;
       frames<<f.identity.index<<','<<obs.size()<<','<<trackingName(tracking.state)<<',';
       if(tracking.pose)frames<<tracking.view_id<<','<<tracking.pose->rms_mm<<','<<tracking.pose->max_error_mm;
@@ -113,6 +138,12 @@ int run(const std::vector<std::filesystem::path> &args){
     }
     if(processed!=reader.count())throw std::runtime_error("Incomplete archive processing");
     const auto counts=model.counts();
+#ifdef CF_OPEN3D_FUSION
+    // Compute mesh before publishing any results. Single-view fusion cannot
+    // substitute for the independent measured-consensus quality report.
+    if(!counts.supported)throw std::runtime_error("No independently supported measured voxels");
+    auto mesh=fusion.extract();
+#endif
     // Never create an apparent finalization output if processing failed or
     // the explicit memory budget was exhausted.
     if(!std::filesystem::create_directory(args[1]))throw std::runtime_error("Output folder already exists");
@@ -129,9 +160,23 @@ int run(const std::vector<std::filesystem::path> &args){
     write("consensus_frames.csv",[&](auto &out){out<<frames.str();return bool(out);});
     write("voxel_evidence.csv",[&](auto &out){return writeConsensusCsv(out,model);});
     write("consensus.ply",[&](auto &out){return writeConsensusPly(out,model);});
+#ifdef CF_OPEN3D_FUSION
+    if(!open3d::io::WriteTriangleMesh((args[1]/"experimental_mesh.ply").u8string(),*mesh))
+      throw std::runtime_error("Cannot write experimental mesh");
+#endif
     write("model_state.json",[&](auto &out){
       out.imbue(std::locale::classic());out<<std::setprecision(10);
-      out<<"{\n  \"schema\": 1,\n  \"stage\": \"measured_consensus\",\n  \"side\": \""<<reader.side()
+      out<<"{\n  \"schema\": 1,\n  \"stage\": \"measured_consensus\",\n";
+#ifdef CF_OPEN3D_FUSION
+      out<<"  \"experimental_mesh\": \"experimental_mesh.ply\",\n"
+         <<"  \"mesh_backend\": \"Open3D 0.18.0 CPU UniformTSDFVolume\",\n"
+         <<"  \"mesh_units\": \"meters\",\n"
+         <<"  \"mesh_frames\": "<<fusion.frames()<<",\n"
+         <<"  \"mesh_voxels\": "<<fusion.grid().voxels<<",\n"
+         <<"  \"mesh_triangles\": "<<mesh->triangles_.size()<<",\n"
+         <<"  \"mesh_is_verified_geometry\": false,\n";
+#endif
+      out<<"  \"side\": \""<<reader.side()
          <<"\",\n  \"capture_stop_reason\": \""<<reader.reason()
          <<"\",\n  \"processed_frames\": "<<processed<<",\n  \"pose_rejected_frames\": "<<rejected
          <<",\n  \"frames_with_roi_samples\": "<<model.acceptedFrames()<<",\n  \"accepted_samples\": "<<model.acceptedSamples()

@@ -9,7 +9,7 @@ Maintainer: Joseph Niksa. This branch is a PCB reverse-engineering application; 
 | Acquisition | Timestamped color, IR and metric depth; ownership and lifetime | Existing libfreenect2 + KinectV2Viewer, PLY snapshots and recording/replay |
 | Calibration | Intrinsics, distortion, fixture fiducials and per-frame pose | Versioned depth-camera profiles and synchronized viewer bundles; geometry-only pose tracking; opt-in offline OpenCV detector verified in Linux CI; experimental direct live CLI pending physical validation |
 | Registered scan | Bounded frame processing, coverage and observed geometry | Native C++17 scan session and CLI |
-| Reconstruction | Robust tracking, volumetric fusion, mesh and visibility | Planned Open3D adapter; existing registered cloud is NOT fused mesh |
+| Reconstruction | Robust tracking, volumetric fusion, mesh and visibility | Opt-in Open3D CPU source integration (unvalidated); registered cloud is NOT fused mesh |
 | PCB interpretation | Board plane, outlines, component instances, silkscreen association | Manual image observations; automated segmentation planned |
 | Reference library | Model metadata, geometry search, learned crops | Local SQLite catalog, CAD inventory, basic dimension matching |
 | Review and BOM | Evidence, operator selection, verified vs unknown MPN | Existing ComponentFinder GUI and CSV export |
@@ -81,7 +81,7 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 ### P2 — guided acquisition and post-capture reconstruction
 - [ ] Evaluate Open3D C++ optional backend with pinned prebuilt binaries/packages. Use RGB-D odometry or known fiducial pose; do not duplicate the underlying reconstruction algorithms.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
-- [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core tests passed locally; optional detector-to-consensus CI pending.
+- [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
 - [ ] Integrate post-capture TSDF or equivalent volumetric fusion, refine alignment, reconstruct observed surfaces, generate textured meshes and preserve unknown/occluded cells. Keep reference CAD geometry separate from measured mesh.
 - [ ] Track viewing directions, frame quality, depth confidence, surface normals, reprojection residuals and expected observable surface coverage. Use next-best-view suggestions and a configurable stop condition based on improvement plateau.
@@ -107,7 +107,7 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 
 - [OpenKinect/libfreenect2](https://github.com/OpenKinect/libfreenect2): existing capture and registration foundation; preserve the project's license and citation notices.
 - [OpenCV](https://github.com/opencv/opencv): proposed calibration and image processing.
-- [Open3D](https://github.com/isl-org/Open3D): proposed optional reconstruction backend; [RGB-D integration tutorial](https://www.open3d.org/docs/release/tutorial/pipelines/rgbd_integration.html).
+- [Open3D](https://github.com/isl-org/Open3D): experimental optional reconstruction source backend (SDK validation pending); [RGB-D integration tutorial](https://www.open3d.org/docs/release/tutorial/pipelines/rgbd_integration.html).
 - [COLMAP](https://colmap.github.io/): possible separate photogrammetry backend for high-resolution still images.
 - [Open CASCADE](https://dev.opencascade.org/): proposed CAD import/tessellation; review licensing and transitive dependencies before distribution.
 - [Tesseract](https://github.com/tesseract-ocr/tesseract): proposed local OCR.
@@ -535,7 +535,47 @@ Dependency-free tests prove equal-direction weighting under repeated frames,
 support/disagreement, within-view variance, invalid-pose/ROI exclusion and
 fail-closed budget. Optional OpenCV synthetic integration test generates two
 translated fixture-marker keyframes and validates detector → archive →
-consensus result; new CI pending. Physical metrology and uncertainty validation,
+consensus result; CI passed on the verified baseline. Physical metrology and uncertainty validation,
 pose refinement, a proven volumetric fusion/mesh backend and genuine measured
 model readiness remain open. The optional finalizer remains outside the
 standard Windows ZIP until OpenCV packaging is validated.
+
+
+### Experimental CPU TSDF integration (Phase 3)
+
+The optional source target `ComponentFinderMesh` reuses the offline archive
+finalizer with an additional [Open3D 0.18.0](https://github.com/isl-org/Open3D/tree/v0.18.0)
+CPU `UniformTSDFVolume` (MIT upstream; see its license and dependency notices
+before redistribution). It does not change the normal portable build or start
+during capture. The standard Ubuntu 24.04 runner lacks the desired SDK package;
+no unreviewed PPA or download has been introduced into CI.
+
+- The native adapter passes optical-axis depth in meters, packed RGB converted
+  to three channels, and a row-major world-to-camera rigid transform. The
+  principal point is shifted by the camera profile's half-pixel offset because
+  the backend projects integer pixel centers. Invalid depth and points outside
+  the measured fixture ROI become zero depth. No stale or rejected pose is used.
+- The uniform cubic grid uses the explicitly requested voxel size, one-voxel
+  border, three-voxel signed-distance truncation and a hard 8-million voxel
+  limit. At most 256 ROI-bearing frames are integrated. Exceeding either limit
+  fails the experimental job rather than silently reducing fidelity. These are
+  count caps, not measured peak-memory or runtime guarantees.
+- The mesh is clipped by dropping triangles with any vertex outside the ROI.
+  No hole filling, watertight closure, CAD insertion or texture refinement is
+  performed. Mesh vertices are in fixture-local meters, with RGB vertex colors.
+- Every valid frame contributes to TSDF; unlike consensus, repeated similar
+  views can bias it. It requires independently supported consensus voxels
+  somewhere in the ROI, not per triangle. Preserve `consensus.ply`,
+  `voxel_evidence.csv`, and `consensus_frames.csv` separately and never interpret
+  interpolated triangles as independently confirmed surface measurements.
+- The state JSON records the mesh backend, filename, units, integrated-frame,
+  volume-voxel and triangle counts. Mesh verified, geometry complete, and
+  automatic-identification readiness are all false.
+
+The adapter is tested independently of the SDK. The conditional end-to-end
+synthetic archive test is added but not yet run against Open3D. Remaining work:
+pin and validate the SDK/toolchain, compare mesh coordinates against calibrated
+truth, profile CPU and peak memory, tile long boards and select spatially diverse
+keyframes, refine poses, attach per-surface support, and enable a separate
+validated measured-model handoff. GPU integration is deferred until the CPU
+path has a correct, measured baseline.
