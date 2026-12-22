@@ -1,14 +1,22 @@
 # Launch the portable engineering tool; optionally open the existing Kinect acquisition viewer.
 [CmdletBinding()]
-param([switch]$Capture,[string]$ScanManifest,[string]$ScanOutput)
+param([switch]$Capture,[string]$ScanManifest,[string]$ScanOutput,[ValidateRange(1,1000000)][int]$MaxVoxels=1000000,[switch]$Hardware)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 # A repeatable offline scan runs without launching the GUI or Kinect.
+if ($Hardware) {
+    if ($Capture -or $ScanManifest -or $ScanOutput) { throw 'Use -Hardware separately.' }
+    $scan=Join-Path $PSScriptRoot 'ComponentFinderScan.exe'
+    if (!(Test-Path -LiteralPath $scan -PathType Leaf)) { throw 'ComponentFinderScan.exe is missing.' }
+    & $scan --hardware
+    if ($LASTEXITCODE -ne 0) { throw 'Hardware inventory failed.' }
+    return
+}
 if ($ScanManifest -or $ScanOutput) {
     if ($Capture -or !$ScanManifest -or !$ScanOutput) { throw 'Use -ScanManifest and -ScanOutput together, without -Capture.' }
     $scan=Join-Path $PSScriptRoot 'ComponentFinderScan.exe'
     if (!(Test-Path -LiteralPath $scan -PathType Leaf)) { throw 'ComponentFinderScan.exe is missing.' }
-    & $scan $ScanManifest $ScanOutput
+    & $scan $ScanManifest $ScanOutput --max-voxels $MaxVoxels
     if ($LASTEXITCODE -ne 0) { throw "ComponentFinderScan failed with exit code $LASTEXITCODE." }
     return
 }

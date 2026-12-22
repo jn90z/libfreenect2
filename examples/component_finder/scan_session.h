@@ -90,10 +90,12 @@ class Session {
   // One real observation per voxel; never interpolate holes. This is a bounded
   // registered preview cloud, not volumetric fusion or an uncertainty estimate.
   std::map<VoxelKey,Sample> cloud_;
-  uint64_t accepted_frames_=0;
+  size_t voxel_limit_,observed_cells_=0,reviewed_cells_=0;
+  uint64_t accepted_frames_=0,accepted_samples_=0,processed_samples_=0;
   bool cloud_limited_=false;
 public:
-  explicit Session(Fixture f):fixture_(f),cols_(0),rows_(0) {
+  explicit Session(Fixture f,size_t voxel_limit=max_voxels):fixture_(f),cols_(0),rows_(0),voxel_limit_(voxel_limit) {
+    if(!voxel_limit||voxel_limit>max_voxels)throw std::invalid_argument("Invalid voxel budget");
     if(!valid(f))throw std::invalid_argument("Invalid fixture profile");
     cols_=size_t(std::ceil(f.width_mm/f.cell_mm));rows_=size_t(std::ceil(f.height_mm/f.cell_mm));
     cells_.resize(cols_*rows_);
@@ -104,6 +106,9 @@ public:
   const std::map<VoxelKey,Sample>& cloud()const{return cloud_;}
   uint64_t acceptedFrames()const{return accepted_frames_;}
   bool cloudLimited()const{return cloud_limited_;}
+  size_t voxelLimit()const{return voxel_limit_;}
+  uint64_t processedSamples()const{return processed_samples_;}
+  uint64_t acceptedSamples()const{return accepted_samples_;}
   // view_id designates a distinct viewpoint chosen by the operator; repeated
   // frames with the same ID do not inflate multi-view coverage. Pose estimation
   // and automatic viewpoint clustering can replace this input later.
@@ -112,6 +117,7 @@ public:
     auto pose=estimatePose(fixture_,anchors);
     if(!pose)throw std::invalid_argument("Fixture pose rejected: check anchor baselines/order");
     size_t accepted=0;
+    processed_samples_+=points.size();
     for(const auto &point:points){
       if(!finite(point.position)||point.position.z<=0)continue;
       const auto p=pose->toFixtureMm(point.position);
@@ -120,23 +126,31 @@ public:
       const auto ix=size_t(p.x/fixture_.cell_mm),iy=size_t(p.y/fixture_.cell_mm);
       if(ix>=cols_||iy>=rows_)continue; // guard floating-point boundary rounding
       auto &c=cells_[iy*cols_+ix];
-      c.view_mask|=uint64_t(1)<<view_id;++c.samples;
+      if(!c.samples)++observed_cells_;
+      const auto bit=uint64_t(1)<<view_id;
+      // Update coverage counters only on a new view. Querying coverage is now
+      // constant-time, independent of the number of cells or viewport refresh.
+      if(!(c.view_mask&bit)){
+        c.view_mask|=bit;
+        if(c.views()==fixture_.min_views)++reviewed_cells_;
+      }
+      ++c.samples;
       c.min_height=std::min(c.min_height,p.z);c.max_height=std::max(c.max_height,p.z);
       const auto v=fixture_.voxel_mm;
-      if(cloud_.size()<max_voxels){
-        cloud_.try_emplace(VoxelKey{int(std::floor(p.x/v)),int(std::floor(p.y/v)),int(std::floor(p.z/v))},Sample{p,point.rgb});
-      }else cloud_limited_=true;
+      const VoxelKey key{int(std::floor(p.x/v)),int(std::floor(p.y/v)),int(std::floor(p.z/v))};
+      if(cloud_.size()<voxel_limit_)cloud_.try_emplace(key,Sample{p,point.rgb});
+      // Re-observing an existing retained voxel at capacity loses no new
+      // geometry. Only a previously unseen voxel marks the cloud truncated.
+      else if(cloud_.find(key)==cloud_.end())cloud_limited_=true;
       ++accepted;
     }
     if(accepted)++accepted_frames_;
+    accepted_samples_+=accepted;
     return accepted;
   }
   Coverage coverage()const{
     Coverage c;c.cells=cells_.size();
-    for(const auto &cell:cells_){
-      if(cell.samples)++c.observed_cells;
-      if(cell.views()>=fixture_.min_views)++c.reviewed_cells;
-    }
+    c.observed_cells=observed_cells_;c.reviewed_cells=reviewed_cells_;
     // This is only planar coverage of the configured rectangular ROI. It never
     // establishes completeness of sidewalls, occluded regions, or BOM identity.
     c.target_met=c.reviewedFraction()>=fixture_.coverage_target&&!cloud_limited_;

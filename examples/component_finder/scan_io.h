@@ -139,6 +139,8 @@ inline bool writeSummary(std::ostream &out,const Session &s,const std::string &s
      <<",\n  \"observed_fraction\": "<<c.observedFraction()<<",\n  \"multi_view_fraction\": "<<c.reviewedFraction()
      <<",\n  \"planar_coverage_target_met\": "<<c.target_met
      <<",\n  \"accepted_frames\": "<<s.acceptedFrames()<<",\n  \"registered_voxels\": "<<s.cloud().size()
+     <<",\n  \"voxel_budget\": "<<s.voxelLimit()
+     <<",\n  \"processed_samples\": "<<s.processedSamples()<<",\n  \"accepted_samples\": "<<s.acceptedSamples()
      <<",\n  \"cloud_limit_reached\": "<<s.cloudLimited()
      <<",\n  \"geometry_complete\": false,\n  \"bom_complete\": false\n}\n";
   return bool(out);

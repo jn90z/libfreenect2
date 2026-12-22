@@ -2,25 +2,40 @@
 // captured Kinect PLY frames. The same Session API will serve the live adapter.
 // No user data is uploaded; no network or heavyweight reconstruction dependency.
 #include "scan_io.h"
+#include "hardware_report.h"
+#include <chrono>
+#include <charconv>
 #include <iostream>
 namespace {
 using namespace component_finder::scan;
 int run(const std::vector<std::filesystem::path> &args){
+  if(args.size()==1&&args[0]=="--hardware"){reportHardware(std::cout);return 0;}
   if(args.size()==1&&args[0]=="--help"){
-    std::cout<<"ComponentFinderScan <fixture-manifest.cfscan> <new-output-folder>\n"
+    std::cout<<"ComponentFinderScan <fixture-manifest.cfscan> <new-output-folder> [--max-voxels N]\nComponentFinderScan --hardware\n"
       <<"Local Kinect PLY registration and planar coverage; not a complete 3D reconstruction.\n";return 0;
   }
-  if(args.size()!=2){std::cerr<<"Use --help for usage.\n";return 2;}
+  if(args.size()!=2&&(args.size()!=4||args[2]!="--max-voxels")){std::cerr<<"Use --help for usage.\n";return 2;}
   try{
+    size_t budget=max_voxels;
+    if(args.size()==4){const auto n=args[3].u8string();const auto result=std::from_chars(n.data(),n.data()+n.size(),budget);
+      if(result.ec!=std::errc{}||result.ptr!=n.data()+n.size()||!budget||budget>max_voxels)throw std::runtime_error("Invalid voxel budget (1-1000000)");}
+    using Clock=std::chrono::steady_clock;
+    const auto milliseconds=[](Clock::duration t){return std::chrono::duration<double,std::milli>(t).count();};
+    std::ostringstream performance;performance.imbue(std::locale::classic());performance<<"frame,input_points,roi_points,read_ms,register_ms,retained_voxels,cloud_limited\n";
+    size_t index=0;
     std::ifstream config(args[0],std::ios::binary);
     if(!config)throw std::runtime_error("Cannot read scan manifest");
-    auto manifest=readManifest(config);Session session(manifest.fixture);
+    auto manifest=readManifest(config);Session session(manifest.fixture,budget);
     for(const auto &f:manifest.frames){
       const auto path=f.path.is_absolute()?f.path:args[0].parent_path()/f.path;
       std::ifstream input(path,std::ios::binary);
       if(!input)throw std::runtime_error("Cannot read frame: "+path.u8string());
+      const auto start=Clock::now();
       auto points=readViewerPly(input);
+      const auto decoded=Clock::now();
       const auto accepted=session.addFrame(points,f.anchors,f.view_id);
+      const auto end=Clock::now();
+      performance<<++index<<','<<points.size()<<','<<accepted<<','<<milliseconds(decoded-start)<<','<<milliseconds(end-decoded)<<','<<session.cloud().size()<<','<<(session.cloudLimited()?1:0)<<'\n';
       const auto c=session.coverage();
       std::cout<<"Frame "<<path.filename().u8string()<<": "<<accepted<<" ROI samples; planar coverage "
         <<100*c.observedFraction()<<"%, multi-view "<<100*c.reviewedFraction()<<"%\n";
@@ -37,6 +52,7 @@ int run(const std::vector<std::filesystem::path> &args){
     write("coverage.csv",[&](auto &out){return writeCoverageCsv(out,session);});
     write("coverage.bmp",[&](auto &out){return writeCoverageBmp(out,session);});
     write("registered.ply",[&](auto &out){return writeRegisteredPly(out,session);});
+    write("performance.csv",[&](auto &out){out<<performance.str();return bool(out);});
     // Summary last: its presence means the prior output writes succeeded.
     write("summary.json",[&](auto &out){return writeSummary(out,session,manifest.side);});
     std::cout<<"Local outputs saved. A coverage target is not proof of complete geometry or BOM.\n";

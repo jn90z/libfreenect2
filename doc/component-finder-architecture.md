@@ -117,3 +117,49 @@ Second line fields, in order: side, ROI width mm, ROI height mm, grid cell mm, X
 Alternatively use `Start-ComponentFinder.ps1 -ScanManifest <manifest> -ScanOutput <new-output-folder>`. Choose a new output directory whose parent already exists. The tool reports increasing coverage after each accepted frame. Open `coverage.bmp` to inspect missing areas, `coverage.csv` for cell metrics, `registered.ply` in a local 3D viewer, and `summary.json` for status. A PLY export from this command is fixture-space output, not a Kinect camera-space input. If the command fails during writing, the new output folder may contain partial files; absence of a successful return means the output is not accepted. No original files are overwritten.
 
 This first slice is deliberately a replayable, manual-registration foundation. It does not yet produce a board mesh, automatically register live views, measure tiny SMD packages from Kinect depth, or fill the ComponentFinder BOM from the scan. Those are later acceptance gates, not claimed functionality.
+
+## Performance, GPU and resource ownership
+
+The normal Windows build remains CPU-compatible; GPU selection must not be required for opening stored projects, exporting a BOM or processing a scan. The Kinect driver already implements selectable CPU/OpenCL/CUDA depth backends conditional on compilation. CUDA and OpenCL are disabled in default CI. The Modern build workflow now has an explicitly requested `opencl_preview` input for a separate experimental Windows package with the existing OpenCL depth backend enabled. It installs the OpenCL SDK/loader using vcpkg, includes the loader DLL and its notice, audits imports, and checks that both CPU and OpenCL are listed. This workflow does not establish that any specific laptop GPU works: vendor drivers/ICD, actual camera streams and thermals require physical testing. CUDA remains disabled; do not assume that a graphics adapter implies availability of a compute backend.
+
+The viewer attempts CPU fallback if an explicitly selected non-CPU backend fails initialization, before opening the device or recording. Failed allocation remains an error. The actual backend and fallback are shown in stream status; this does not automatically repair a GPU failure during a running stream. In a later live scan worker, pause and checkpoint on device loss, release GPU resources, and restart using a known-good backend after an explicit diagnostic.
+
+### Implemented bounded work and telemetry
+
+- `examples/preview_budget.h` implements a simple hysteresis controller for point-cloud **display** density. After eight consecutive preview-build durations above 30 ms, it raises sampling stride one step (2,3,4,6,8); after thirty consecutive durations below 18 ms, it restores detail one step. No raw depth, registered color, measurement, PLY snapshot or recording is reduced by this controller. Timing measures the conversion/registration/cloud preview worker, not full sensor cadence or UI render latency; it is a feedback signal, not an FPS guarantee. It cannot fix slow stages unrelated to cloud sampling.
+- `PreviewBuilder` uses recycled buffers and reports preview-build milliseconds and actual sampling stride. Existing one-pending-frame listener and preview publication remain in place. Do not queue every preview when the UI is slow.
+- `Session` increments observed and reviewed cell counters only on transitions, so coverage queries are constant-time rather than scanning the entire grid on every frame. All measured samples still update coverage and height ranges, independent of the bound on retained voxel samples.
+- The CLI accepts `--max-voxels N` (1–1,000,000, default maximum). This is a deterministic bound on retained sample count, not a guarantee of process RAM. Re-observing an existing voxel at the cap does not falsely mark the cloud truncated; losing a new voxel does, and prevents the planar target from being marked met. No synthetic geometry is added to compensate. `summary.json` records the configured budget and sample counts. `performance.csv` records input/ROI point counts, frame read and registration wall time in milliseconds, retained voxels and truncation. Offline processing evaluates every input frame; never silently discard evidence to meet a real-time display target.
+- `ComponentFinderScan.exe --hardware` reports logical CPU concurrency hint, Windows physical memory and DXGI adapter inventory (hardware/software, dedicated/shared memory capacities). This is a local inventory only. It does not measure GPU utilization, currently free VRAM, thermal state, or compute-runtime support. Non-Windows inventory currently exposes CPU concurrency only.
+
+### Proposed real-time pipeline and performance gates
+
+Keep separate ownership and execution schedules for acquisition, UI/render, registration/fusion, image recognition, and disk persistence. In a game-like architecture frame presentation should not wait synchronously for OCR, SQL, mesh extraction or CAD lookup. The renderer consumes the latest immutable scene snapshot, while acquisition owns a bounded capture ring and workers consume eligible keyframes. Prefer intentional backpressure: old preview frames may be replaced; rejected or skipped analysis frames must have counters and reasons; retained evidence and explicitly requested recordings must never be silently discarded. Never run a second reconstruction task just because a newer frame arrived while the first is busy.
+
+| Stage | Initial engineering target, not measured guarantee |
+| --- | --- |
+| UI and render | 30 FPS minimum target; 60 FPS ideal at 16.7 ms budget |
+| Kinect capture | Native camera cadence; separate timing from rendering |
+| Pose tracking | Per usable frame; drop/reject stale poses rather than fusing them |
+| Reconstruction | Bounded keyframes; tune by measured GPU/CPU latency |
+| OCR/CAD search | Lower-priority background tasks, cancellable, deadline-aware |
+| Disk writes | Bounded batches, free-space checks, explicit recording failure |
+
+- [x] Expose local CPU/GPU inventory; add non-GPU smoke tests.
+- [x] Bound registered preview cloud and separate measurement from display quality.
+- [x] Add adaptive preview hysteresis and scan timing telemetry with regression tests.
+- [x] Add opt-in Windows OpenCL build configuration and startup CPU fallback. GPU package and actual device execution remain unverified until specifically built/tested.
+- [ ] Choose Open3D build with CPU and supported GPU backend; verify GPU device/runtime using a small compute operation, not adapter name. The [Open3D tensor reconstruction docs](https://www.open3d.org/docs/latest/tutorial/t_reconstruction_system/index.html) describe CPU/CUDA/SYCL support conditional on backend build. Don't assume all GPU platforms are equivalent.
+- [ ] Benchmark CPU vs available GPU backends on representative engineering laptops, recording sustained median/p95 stage latency, drop rates, process RAM, GPU memory budget/usage, power and thermal behavior. Test plugged in and on battery if operators use both. Use actual laptop measurements before setting heat or memory thresholds.
+- [ ] Implement a bounded live worker scheduler with cancellable jobs, coherent scene publication and explicit overload decisions; reserve CPU headroom for OS/UI rather than automatically using all logical threads. Cap retained keyframes, mesh sizes and disk usage. Add adjustable Quiet/Balanced/Performance modes with defaults driven by physical benchmarks.
+- [ ] Prefer GPU-native buffers/resident volumes, reuse scratch memory, batch transfers and avoid per-frame CPU/GPU copies where supported. Only read back what the UI or export needs. GPU memory pressure should reduce optional preview quality or pause fusion, not silently degrade core evidence.
+- [ ] Test fault injection (missing GPU runtime, allocation exhaustion, unplug/reconnect, cancellation, thermal throttling, battery change, disk full, stale camera pose), long-duration soak and UI responsiveness before claiming reliability.
+
+### Operator examples
+
+```powershell
+.\Start-ComponentFinder.ps1 -Hardware
+.\Start-ComponentFinder.ps1 -ScanManifest 'C:\PrivateScans\board.cfscan' -ScanOutput 'C:\PrivateScans\result' -MaxVoxels 250000
+```
+
+Keep standard releases CPU-compatible. For an experimental Windows OpenCL artifact, open GitHub Actions > Modern build > Run workflow, select component-finder and enable opencl_preview. The driver loader is bundled; vendor GPU runtime must already be present. Choose CL or CL KDE in the viewer when available and verify actual backend in status. Return to CPU if camera or driver behavior is unreliable. Do not install or modify system drivers automatically.

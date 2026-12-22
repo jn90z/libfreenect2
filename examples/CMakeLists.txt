@@ -85,8 +85,11 @@ TARGET_LINK_LIBRARIES(Protonect
 
 # The scan session executable uses only C++17 and the existing PLY format.
 # Keep it cross-platform and separate from the eventual optional reconstruction backend.
-add_executable(ComponentFinderScan component_finder/ComponentFinderScan.cpp component_finder/scan_session.h component_finder/scan_io.h)
+add_executable(ComponentFinderScan component_finder/ComponentFinderScan.cpp component_finder/scan_session.h component_finder/scan_io.h component_finder/hardware_report.h)
 target_compile_features(ComponentFinderScan PRIVATE cxx_std_17)
+if(WIN32)
+  target_link_libraries(ComponentFinderScan PRIVATE dxgi)
+endif()
 if(MINGW)
   target_link_options(ComponentFinderScan PRIVATE -municode)
 endif()
@@ -100,7 +103,7 @@ IF(WIN32)
   else()
     set(recording_zstd zstd::libzstd_static)
   endif()
-  add_executable(KinectV2Viewer WIN32 KinectV2Viewer.cpp frame_view.h snapshot_bmp.h data_export.h point_cloud.h measurement.h recording.h playback.h stream_health.h capture_settings.h viewer_preferences.h recycle_pool.h preview_builder.h)
+  add_executable(KinectV2Viewer WIN32 KinectV2Viewer.cpp frame_view.h snapshot_bmp.h data_export.h point_cloud.h measurement.h recording.h playback.h stream_health.h capture_settings.h viewer_preferences.h recycle_pool.h preview_builder.h preview_budget.h)
   target_compile_features(KinectV2Viewer PRIVATE cxx_std_17)
   target_link_libraries(KinectV2Viewer PRIVATE ${freenect2_LIBRARIES} Threads::Threads user32 gdi32 comdlg32 comctl32 ${recording_zstd})
   if(TARGET zstd::libzstd_shared)

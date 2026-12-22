@@ -3,6 +3,8 @@
 #include "data_export.h"
 #include "stream_health.h"
 #include "recycle_pool.h"
+#include "preview_budget.h"
+#include <chrono>
 #include <libfreenect2/frame_listener_impl.h>
 #include <array>
 
@@ -21,6 +23,8 @@ struct Preview
   Freenect2Device::IrCameraParams ir{};
   Freenect2Device::ColorCameraParams color{};
   unsigned fps = 0;
+  int cloud_stride = 2;
+  double build_ms = 0;
   uint64_t frame_sets = 0;
   uint64_t invalid_frames = 0;
   uint64_t recorded_sets = 0;
@@ -38,7 +42,10 @@ public:
     : ir_(ir), color_(color), registration_(ir, color) {}
   std::shared_ptr<Preview> build(const FrameMap &frames)
   {
+    const auto started=std::chrono::steady_clock::now();
     auto preview = pool_.acquire();
+    preview->cloud_stride=budget_.stride();
+    preview->build_ms=0;
     // Reset metadata independently of the large vectors. Successful conversions
     // overwrite same-sized buffers without clearing or zero-filling them first.
     preview->fps = 0;
@@ -78,9 +85,9 @@ public:
         copyDepth(undistorted_, preview->undistorted_depth);
         preview->ir = ir_;
         preview->color = color_;
-        // One sample in each 2x2 block for the interactive preview. Export
-        // still uses the full resolution of the retained depth snapshot.
-        sampleCloudInto(registration_, undistorted_, preview->images[3], preview->cloud, 2);
+        // Adapt interactive display density only. The full retained depth
+        // and registered RGB remain available for measurement and export.
+        sampleCloudInto(registration_, undistorted_, preview->images[3], preview->cloud, preview->cloud_stride);
       }
       else
       {
@@ -95,6 +102,10 @@ public:
       preview->cloud.clear();
     }
     preview->invalid_frames = invalid_frames_;
+    preview->build_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+    // A slow conversion/registration may not be fixed by decimating the cloud.
+    // This governor is best-effort and cannot promise a particular frame rate.
+    budget_.observe(preview->build_ms);
     return preview;
   }
 private:
@@ -107,6 +118,7 @@ private:
   std::vector<int> color_map_ = std::vector<int>(512 * 424);
   uint64_t invalid_frames_ = 0;
   RecyclePool<Preview> pool_;
+  PreviewBudget budget_;
 };
 
 }

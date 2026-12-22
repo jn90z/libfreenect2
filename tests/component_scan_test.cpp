@@ -25,6 +25,13 @@ int main(){
     s.addFrame(again,moved,1);
     c=s.coverage();check(c.reviewed_cells==3&&c.target_met&&s.cloud().size()==3,"registration and multi-view target");
     check(s.cells()[3].samples==0,"missing region remains missing");
+    check(s.processedSamples()==15&&s.acceptedSamples()==9,"sample telemetry");
+    Session limited(f,1);
+    std::vector<Sample> one{first.front()};
+    limited.addFrame(one,a,0);limited.addFrame(one,a,0);
+    check(limited.cloud().size()==1&&!limited.cloudLimited(),"duplicate voxel at capacity is not truncation");
+    limited.addFrame(first,a,1);
+    check(limited.cloud().size()==1&&limited.cloudLimited()&&limited.coverage().observed_cells==3&&!limited.coverage().target_met,"budget truncation visible without losing coverage evidence");
     bool rejected=false;try{s.addFrame(first,bad,2);}catch(const std::invalid_argument&){rejected=true;}
     check(rejected&&s.acceptedFrames()==3,"bad pose does not alter session");
     std::ostringstream csv,summary,registered,bmp;

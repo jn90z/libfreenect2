@@ -94,3 +94,7 @@ The repository should ship the native acquisition/comparison engine, tests, scri
 ## Registered scan-session prototype
 
 The portable package now includes `ComponentFinderScan.exe`: an offline native tool that aligns captured Kinect PLY frames using measured fixture anchors, accumulates registered observed points, and reports planar coverage (CSV/BMP/JSON). See [engineering architecture, TODOs and test workflow](component-finder-architecture.md) for the manifest and limitations. In the portable ZIP this documentation is named ENGINEERING-ROADMAP.md. Automatic live reconstruction and BOM association remain future work.
+
+### Performance and laptop capability
+
+The viewer adapts only its visible point-cloud sampling stride under sustained load, preserving full retained measurement data. Run `ComponentFinderScan.exe --hardware` or `Start-ComponentFinder.ps1 -Hardware` to inventory local CPU and Windows graphics adapters. Offline scan sessions support `--max-voxels N` and generate `performance.csv` timing diagnostics. Actual scan registration still uses CPU; an optional experimental OpenCL capture build can be requested in GitHub Actions, not yet a GPU reconstruction backend. Refer to the engineering roadmap for setup and performance acceptance targets.

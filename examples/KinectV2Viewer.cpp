@@ -210,12 +210,25 @@ private:
       setStatus("Unsupported viewer depth backend.");
       return CaptureResult::fatal_error;
     }
+    // A requested GPU backend may be compiled in but unusable on this laptop
+    // (missing ICD, device loss, incompatible driver). Fall back before opening
+    // a sensor or recording, and label the actual backend in the stream status.
+    std::string active_backend=backend;
     setStatus("Initializing " + backend + " depth backend...");
-    std::unique_ptr<PacketPipeline> pipeline(createPacketPipeline(backend));
+    std::unique_ptr<PacketPipeline> pipeline;
+    try { pipeline.reset(createPacketPipeline(backend)); }
+    catch(const std::bad_alloc &) { throw; }
+    catch(const std::exception &) { if(backend=="cpu")throw; }
+    if((!pipeline||!pipeline->good())&&backend!="cpu"&&!stop_){
+      pipeline.reset();
+      active_backend="cpu";
+      setStatus("Backend "+backend+" unavailable; initializing CPU fallback...");
+      pipeline.reset(createPacketPipeline(active_backend));
+    }
     if (!pipeline || !pipeline->good())
     {
-      setStatus("Backend " + backend + " failed initialization. Select CPU and retry.");
-      return CaptureResult::fatal_error;
+      setStatus(stop_?"Stopped.":"Depth backend initialization failed (CPU fallback unavailable).");
+      return stop_?CaptureResult::done:CaptureResult::fatal_error;
     }
     if (stop_) { setStatus("Stopped."); return CaptureResult::done; }
     auto *device = context.openDevice(serial, pipeline.release());
@@ -259,7 +272,7 @@ private:
     recording::Codec codec;
     bool write_failed = false;
     auto last_recorded = Clock::now();
-    const std::string streaming = "Kinect " + serial + " | Firmware " + device->getFirmwareVersion() + " | Depth: " + backend + (recording_requested ? " | RECORDING" : "") +
+    const std::string streaming = "Kinect " + serial + " | Firmware " + device->getFirmwareVersion() + " | Depth: " + active_backend + (active_backend!=backend?" (fallback from "+backend+")":"") + (recording_requested ? " | RECORDING" : "") +
         (reconnect_attempt ? " | Reconnect " + std::to_string(reconnect_attempt) : "");
     setStatus(streaming);
     auto last_complete = Clock::now();
@@ -934,7 +947,9 @@ void update(HWND hwnd, Window &state)
   updateDevices(state, snapshot.serials);
   std::string status = snapshot.status;
   if (running && snapshot.preview && status.rfind("Kinect ", 0) == 0)
-    status += " | " + std::to_string(snapshot.preview->fps) + " complete FPS\r\n" +
+    status += " | " + std::to_string(snapshot.preview->fps) + " complete FPS | Preview " +
+        std::to_string(static_cast<unsigned>(std::min(99999.0,snapshot.preview->build_ms))) + " ms | stride " +
+        std::to_string(snapshot.preview->cloud_stride) + "\r\n" +
         std::to_string(snapshot.preview->frame_sets) + " frame sets | " +
         std::to_string(snapshot.preview->invalid_frames) + " rejected/missing frames" +
         (status.find("RECORDING") != std::string::npos ? " | " + std::to_string(snapshot.preview->recorded_sets) + " saved | " + std::to_string(snapshot.preview->recorded_bytes / (1024 * 1024)) + " MiB" : "");

@@ -4,6 +4,11 @@ on:
     branches: ['master', 'modernization/**', 'component-finder']
   pull_request:
   workflow_dispatch:
+    inputs:
+      opencl_preview:
+        description: 'Build experimental Windows portable OpenCL depth backend (CPU retained)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -17,6 +22,8 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
   windows:
     runs-on: windows-2022
+    env:
+      OPENCL_PREVIEW: ${{ inputs.opencl_preview && 'ON' || 'OFF' }}
     steps:
       - uses: actions/checkout@v5
       - name: Install dependencies
@@ -24,11 +31,15 @@ jobs:
         run: |
           & vcpkg install libusb:x64-windows 'libjpeg-turbo[turbojpeg]:x64-windows' glfw3:x64-windows zstd:x64-windows sqlite3:x64-windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:OPENCL_PREVIEW -eq 'ON') {
+            & vcpkg install opencl:x64-windows
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Configure
         shell: pwsh
         run: |
           $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$prefix" -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF -DENABLE_OPENCL=OFF -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$prefix" -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF "-DENABLE_OPENCL=$env:OPENCL_PREVIEW" -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
       - run: cmake --build build --config Release --parallel 2
       - name: Test
         shell: pwsh
@@ -70,6 +81,9 @@ jobs:
             if (!(Test-Path "portable/$file" -PathType Leaf)) { throw "Missing portable binary: $file" }
           }
           if (!(Get-ChildItem portable -File -Filter '*zstd*.dll')) { throw 'Missing packaged Zstandard DLL' }
+          if ($env:OPENCL_PREVIEW -eq 'ON') {
+            if (!(Test-Path portable/OpenCL.dll) -or !(Test-Path portable/licenses/vcpkg/opencl.txt)) { throw 'OpenCL runtime or notice missing' }
+          }
           & vcpkg list | Out-File portable/dependency-versions.txt -Encoding utf8
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $root = (Resolve-Path portable).Path
@@ -149,8 +163,13 @@ jobs:
           try {
             & ./ComponentFinderScan.exe --help
             if ($LASTEXITCODE -ne 0) { throw 'ComponentFinderScan help failed' }
-            & ./Protonect.exe --list-pipelines
+            & ./ComponentFinderScan.exe --hardware
+            if ($LASTEXITCODE -ne 0) { throw 'Hardware inventory failed' }
+            $pipelines = @(& ./Protonect.exe --list-pipelines)
             if ($LASTEXITCODE -ne 0) { throw 'Pipeline enumeration failed' }
+            $pipelines | Write-Host
+            if ($pipelines -notcontains 'cpu') { throw 'CPU fallback not compiled' }
+            if ($env:OPENCL_PREVIEW -eq 'ON' -and $pipelines -notcontains 'cl') { throw 'OpenCL requested but not compiled' }
             & ./Protonect.exe --help
             if ($LASTEXITCODE -ne 0) { throw 'Protonect help failed' }
             foreach ($mode in @('--self-test','--ui-self-test')) {
@@ -178,6 +197,6 @@ jobs:
           } finally { Pop-Location }
       - uses: actions/upload-artifact@v4
         with:
-          name: ComponentFinder-preview-x64
+          name: ${{ inputs.opencl_preview && 'ComponentFinder-opencl-preview-x64' || 'ComponentFinder-preview-x64' }}
           path: ComponentFinder-preview-x64.zip
           if-no-files-found: error
