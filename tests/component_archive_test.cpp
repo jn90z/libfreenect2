@@ -53,7 +53,23 @@ int main(){
     KeyframeReader reader(path);
     check(reader.count()==3&&reader.reason()=="archive_limit"&&reader.camera().fx==400,"profile and stop reason");
     LiveScanWorker replay(reader.fixture(),reader.camera(),detector(),1000);
-    while(reader.hasNext())check(replay.submitWait(reader.next()),"ordered replay admission");
+    rejected([&]{reader.reread(1,0,1);},"reread forbidden before ordered validation");
+    uint32_t first_crc=0;
+    while(reader.hasNext()){
+      auto f=reader.next();
+      if(f.identity.index==1)first_crc=reader.lastFrameCrc();
+      check(replay.submitWait(std::move(f)),"ordered replay admission");
+    }
+    check(encodeKeyframe(reader.reread(1,first_crc,1))==encodeKeyframe(frame(1)),"verified selected reread");
+    rejected([&]{reader.reread(1,first_crc^1,1);},"changed selected checksum rejected");
+    rejected([&]{reader.reread(1,first_crc,2);},"changed selected identity rejected");
+    // Even a valid replacement with recomputed CRC cannot reuse old pose metadata.
+    auto replacement=frame(1);replacement.rgb[10]=0;
+    const auto changed=encodeKeyframe(replacement);
+    {std::ofstream out(path/keyframeName(1),std::ios::binary|std::ios::trunc);
+     out.write(reinterpret_cast<const char*>(changed.data()),std::streamsize(changed.size()));}
+    rejected([&]{reader.reread(1,first_crc,1);},"valid modified frame rejected");
+
     replay.finish();
     check(replay.snapshot().processed==3&&replay.snapshot().pose_rejected==1&&replay.snapshot().superseded==0,"replay every saved frame");
     std::ostringstream ca,cb,pa,pb;

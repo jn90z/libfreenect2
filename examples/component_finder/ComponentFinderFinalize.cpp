@@ -6,6 +6,7 @@
 #include "consensus_io.h"
 #ifdef CF_OPEN3D_FUSION
 #include "open3d_fusion.h"
+#include "fusion_keyframes.h"
 #endif
 #include <charconv>
 #include <iostream>
@@ -54,9 +55,9 @@ int selfTest(){
   CameraProfile camera;camera.fx=camera.fy=400;camera.cx=256;camera.cy=212;
   FixtureProfile fixture{"synthetic",1,{200,200,10,200,200,5,5,100,10,2,.75},0,
     {{10,0,0,80},{11,200,0,80},{12,0,200,80}}};
-  KeyframeWriter writer(root/"evidence",fixture,camera,2);
+  KeyframeWriter writer(root/"evidence",fixture,camera,3);
   const auto dictionary=cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_1000);
-  for(unsigned i=0;i<2;++i){
+  for(unsigned i=0;i<3;++i){
     RegisteredFrame f;f.identity={i+1,i*1000,0,0,0,0};
     f.depth_mm.assign(live_pixels,1000);f.rgb.assign(live_pixels,0xffffff);
     const auto draw=[&](int id,int x,int y){
@@ -66,7 +67,7 @@ int selfTest(){
         f.rgb[size_t(y+r)*live_width+size_t(x+c)]=intensity*0x010101u;
       }
     };
-    const int shift=int(i)*200;
+    const int shift=i==2?200:0; // first two frames are identical views
     draw(10,100+shift,230);draw(11,180+shift,230);draw(12,100+shift,150);
     writer.append(f);
   }
@@ -75,10 +76,13 @@ int selfTest(){
   if(result!=0)throw std::runtime_error("Synthetic archive detector-to-consensus failed");
   const auto state=archiveText(root/"result"/"model_state.json");
   if(state.find("\"ready_for_automatic_identification\": false")==std::string::npos||
-     state.find("\"frames_with_roi_samples\": 2")==std::string::npos)
+     state.find("\"frames_with_roi_samples\": 3")==std::string::npos)
     throw std::runtime_error("Synthetic finalization state invalid");
 #ifdef CF_OPEN3D_FUSION
   if(state.find("\"mesh_is_verified_geometry\": false")==std::string::npos||
+     state.find("\"mesh_candidate_frames\": 3")==std::string::npos||
+     state.find("\"mesh_selection_budget_limited\": false")==std::string::npos||
+     !std::filesystem::is_regular_file(root/"result"/"mesh_keyframes.csv")||
      state.find("\"mesh_frames\": 2")==std::string::npos||
      !std::filesystem::is_regular_file(root/"result"/"experimental_mesh.ply"))
     throw std::runtime_error("Synthetic archive did not produce mesh");
@@ -98,7 +102,7 @@ int run(const std::vector<std::filesystem::path> &args){
       <<"  [--voxel-mm 0.5..100] [--min-views 2..64] [--max-spread-mm N] [--max-pairs N]\n"
       <<"Offline equal-view surface consensus; derived observed points, not a final model or BOM.\n";
 #ifdef CF_OPEN3D_FUSION
-    std::cout<<"ComponentFinderMesh adds an experimental CPU TSDF mesh (8M voxel, 256 integrated-frame caps).\n";
+    std::cout<<"ComponentFinderMesh adds an experimental CPU TSDF mesh (8M voxel cap, at most 256 spatially selected frames).\n";
 #endif
     return 0;
   }
@@ -111,7 +115,10 @@ int run(const std::vector<std::filesystem::path> &args){
     SurfaceConsensus model(reader.fixture().fixture,config);
     PoseTracker tracker(reader.fixture());
 #ifdef CF_OPEN3D_FUSION
-    Open3DFusion fusion(reader.fixture().fixture,config.voxel_mm);
+    // Validate the requested volume before the expensive first pass.
+    planFusionGrid(reader.fixture().fixture,config.voxel_mm);
+    const FusionFootprintGrid footprint_grid(reader.fixture().fixture);
+    std::vector<FusionCandidate> candidates;candidates.reserve(reader.count());
 #endif
     size_t processed=0,rejected=0;
     std::ostringstream frames;frames.imbue(std::locale::classic());frames<<std::setprecision(8);
@@ -123,9 +130,14 @@ int run(const std::vector<std::filesystem::path> &args){
       const auto tracking=tracker.update(obs);
       size_t accepted=0;
       if(tracking.pose){
-        accepted=model.addFrame(sampleRectifiedKinect(reader.camera(),f),tracking.pose->anchors,tracking.view_id);
+        const auto points=sampleRectifiedKinect(reader.camera(),f);
+        accepted=model.addFrame(points,tracking.pose->anchors,tracking.view_id);
 #ifdef CF_OPEN3D_FUSION
-        fusion.add(reader.camera(),f,tracking.pose->anchors);
+        if(accepted){
+          const auto cells=footprint_grid.measure(reader.fixture().fixture,points,tracking.pose->anchors);
+          if(footprintCount(cells))candidates.push_back({processed+1,f.identity.index,reader.lastFrameCrc(),
+            tracking.pose->anchors,tracking.view_id,tracking.pose->rms_mm,accepted,cells});
+        }
 #endif
       }
       else ++rejected;
@@ -142,6 +154,16 @@ int run(const std::vector<std::filesystem::path> &args){
     // Compute mesh before publishing any results. Single-view fusion cannot
     // substitute for the independent measured-consensus quality report.
     if(!counts.supported)throw std::runtime_error("No independently supported measured voxels");
+    const auto selection=selectFusionKeyframes(candidates);
+    if(selection.indices.empty())throw std::runtime_error("No usable fusion candidates");
+    Open3DFusion fusion(reader.fixture().fixture,config.voxel_mm);
+    for(const auto i:selection.indices){
+      const auto &c=candidates[i];
+      const auto frame=reader.reread(c.ordinal,c.crc,c.frame_index);
+      fusion.add(reader.camera(),frame,c.anchors);
+    }
+    if(fusion.frames()!=selection.indices.size())
+      throw std::runtime_error("Selected frame had no usable fusion pixels");
     auto mesh=fusion.extract();
 #endif
     // Never create an apparent finalization output if processing failed or
@@ -161,6 +183,16 @@ int run(const std::vector<std::filesystem::path> &args){
     write("voxel_evidence.csv",[&](auto &out){return writeConsensusCsv(out,model);});
     write("consensus.ply",[&](auto &out){return writeConsensusPly(out,model);});
 #ifdef CF_OPEN3D_FUSION
+    write("mesh_keyframes.csv",[&](auto &out){
+      out.imbue(std::locale::classic());out<<std::setprecision(10);
+      out<<"archive_ordinal,frame_index,view_id,rms_mm,roi_points,footprint_cells,greedy_rank,selected\n";
+      for(size_t i=0;i<candidates.size();++i){
+        const auto &c=candidates[i];
+        out<<c.ordinal<<','<<c.frame_index<<','<<c.view<<','<<c.rms_mm<<','<<c.roi_points<<','
+           <<footprintCount(c.footprint)<<','<<selection.rank[i]<<','<<(selection.rank[i]?"true":"false")<<'\n';
+      }
+      return bool(out);
+    });
     if(!open3d::io::WriteTriangleMesh((args[1]/"experimental_mesh.ply").u8string(),*mesh))
       throw std::runtime_error("Cannot write experimental mesh");
 #endif
@@ -172,6 +204,14 @@ int run(const std::vector<std::filesystem::path> &args){
          <<"  \"mesh_backend\": \"Open3D 0.18.0 CPU UniformTSDFVolume\",\n"
          <<"  \"mesh_units\": \"meters\",\n"
          <<"  \"mesh_frames\": "<<fusion.frames()<<",\n"
+         <<"  \"mesh_candidate_frames\": "<<candidates.size()<<",\n"
+         <<"  \"mesh_selection_grid_columns\": "<<footprint_grid.columns<<",\n"
+         <<"  \"mesh_selection_grid_rows\": "<<footprint_grid.rows<<",\n"
+         <<"  \"mesh_selection_observed_cells\": "<<selection.observed_cells<<",\n"
+         <<"  \"mesh_selection_selected_cells\": "<<selection.selected_cells<<",\n"
+         <<"  \"mesh_selection_observed_view_cells\": "<<selection.observed_view_cells<<",\n"
+         <<"  \"mesh_selection_selected_view_cells\": "<<selection.selected_view_cells<<",\n"
+         <<"  \"mesh_selection_budget_limited\": "<<(selection.budget_limited?"true":"false")<<",\n"
          <<"  \"mesh_voxels\": "<<fusion.grid().voxels<<",\n"
          <<"  \"mesh_triangles\": "<<mesh->triangles_.size()<<",\n"
          <<"  \"mesh_is_verified_geometry\": false,\n";

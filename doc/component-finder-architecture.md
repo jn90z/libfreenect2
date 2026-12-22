@@ -80,7 +80,9 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 
 ### P2 — guided acquisition and post-capture reconstruction
 - [x] Validate official pinned Open3D C++ CPU SDK on synthetic geometry with two known poses; add reproducible checksum-pinned CI acquisition and mesh tests.
-- [ ] Verify full CLI CI and Windows packaging/redistribution; use RGB-D odometry or known fiducial pose rather than duplicate reconstruction algorithms.
+- [x] Verify full CLI and CPU geometry regression in Linux CI on the verified baseline.
+- [x] Add bounded spatial/view keyframe selection with deterministic quality tie-breaks, verified archive reread and selection audit; core tests passed locally.
+- [ ] Verify updated selected-mesh CLI CI and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -562,14 +564,16 @@ release metadata did not publish an independent digest). No SDK is redistributed
   the measured fixture ROI become zero depth. No stale or rejected pose is used.
 - The uniform cubic grid uses the explicitly requested voxel size, one-voxel
   border, three-voxel signed-distance truncation and a hard 8-million voxel
-  limit. At most 256 ROI-bearing frames are integrated. Exceeding either limit
-  fails the experimental job rather than silently reducing fidelity. These are
+  limit. At most 256 spatially selected ROI-bearing frames are integrated.
+  Oversized volumes fail rather than silently reducing voxel fidelity; larger
+  archives are selected within the explicit frame budget, with omissions reported. These are
   count caps, not measured peak-memory or runtime guarantees.
 - The mesh is clipped by dropping triangles with any vertex outside the ROI.
   No hole filling, watertight closure, CAD insertion or texture refinement is
   performed. Mesh vertices are in fixture-local meters, with RGB vertex colors.
-- Every valid frame contributes to TSDF; unlike consensus, repeated similar
-  views can bias it. It requires independently supported consensus voxels
+- TSDF integrates selected frames only; all pose-valid observations still
+  contribute to consensus. Overlapping selected views can bias TSDF.
+  It requires independently supported consensus voxels
   somewhere in the ROI, not per triangle. Preserve `consensus.ply`,
   `voxel_evidence.csv`, and `consensus_frames.csv` separately and never interpret
   interpolated triangles as independently confirmed surface measurements.
@@ -589,9 +593,46 @@ vertices, maximum height error 0.053793 mm. The boundary band and unrendered
 sidewalls are deliberately excluded from the height-error check. This is a
 noise-free software regression, not a physical metrology result.
 
-The conditional full archive-to-mesh test with OpenCV and Open3D is awaiting
-the new CI run. Remaining work: verify full CLI/Windows SDK, compare mesh
+The full archive-to-mesh test with OpenCV and Open3D passed in Linux CI
+on the verified baseline. The updated selection CLI test is pending.
+Remaining work: verify updated CLI/Windows SDK, compare mesh
 coordinates against physically calibrated truth, profile CPU and peak memory,
 tile long boards and select spatially diverse keyframes, refine poses, attach
 per-surface support, and enable a separate validated measured-model handoff.
 GPU integration is deferred until the CPU path has a measured baseline.
+
+
+### Post-capture keyframe selection
+
+During the ordered archive validation and consensus pass, each pose-accepted
+candidate contributes a fixed 1,024-bit planar footprint, current pose,
+coarse view ID, marker RMS, ROI sample count, archive ordinal, frame index
+and CRC. The footprint grid uses approximately 25 mm cells, with each axis
+capped at 32 cells. A cell denotes at least one valid projected sample,
+not complete geometry. The selector greedily prioritizes previously
+unrepresented cells, then previously unrepresented cell/view pairs, smaller
+marker RMS, larger ROI sample count, and earlier archive ordinal. It stops
+when no new pair can be contributed or 256 frames are selected. The
+chosen frames are reread in chronological archive order, CRC and identity
+checked against the first pass, and integrated with their original accepted
+poses. No image arrays are retained in the selection candidate list. No
+archive changes or data deletion are performed.
+
+The optional mesh result includes `mesh_keyframes.csv`: candidate ordinal,
+sensor frame index, direction, marker residual, sample and cell counts,
+greedy rank (zero if omitted), and selection flag. The state JSON includes
+the grid size, candidate count, observed/selected cells and observed/selected
+cell-view pairs, plus `mesh_selection_budget_limited` when some observed
+pairs are not included. All pose-valid original frames still contribute to
+the separate measured consensus. Existing archive and consensus formats
+remain unchanged; CRC guards accidental changes, not malicious edits.
+
+This first selection policy ignores height, occlusion, texture and detail
+within cells. Repeated frames may still improve depth noise; they are not
+deleted, and selection must be refined/validated against physical targets.
+The selected/observed ratios describe the coarse recorded footprint only:
+they cannot certify measured geometry, completeness, or identity. A 300+
+duplicate-frame regression verifies that distant regions and alternate
+views are not crowded out; the updated synthetic archive CLI exercises
+three captured frames, including an identical view, and expects two mesh
+integrations and three consensus contributions.

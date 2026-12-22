@@ -178,7 +178,7 @@ existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
 then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
 The direct Open3D geometry regression passed locally on the official Linux
-CPU SDK; full archive-to-mesh CLI CI is pending. The normal portable ZIP is
+CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI CI is pending. The normal portable ZIP is
 unchanged and does not contain this tool. On Linux, the branch CI acquires
 the versioned upstream SDK and validates its pinned SHA-256. This is a
 developer/CI download, never a runtime operator download.
@@ -190,7 +190,10 @@ ComponentFinderMesh result/evidence mesh-result --voxel-mm 5
 Only use a finalized private archive. Select a new output folder. In addition
 to the normal measured-consensus reports, this attempts to emit
 `experimental_mesh.ply`, with coordinates in meters. The 8M cubic-grid voxel
-and 256 integrated-frame limits reject oversized jobs. Long boards may need a
+limit rejects oversized volumes. Up to 256 spatially selected frames are
+integrated, with the complete original archive preserved. `mesh_keyframes.csv`
+reports chosen/omitted candidates and the state JSON reports observed/selected
+coarse cells and view-cell pairs. These ratios are not scan completeness. Long boards may need a
 smaller ROI or explicitly coarser voxel size until tiled reconstruction is
 implemented. The output is an experimental interpolated surface, not verified
 geometry, not a scan-completeness certificate, and not sufficient for automatic

@@ -132,6 +132,18 @@ class KeyframeReader {
   FixtureProfile fixture_;
   std::string side_,reason_;
   bool failed_=false;
+  uint32_t last_crc_=0;
+  RegisteredFrame load(size_t ordinal,uint32_t &crc)const{
+    std::ifstream in(path_/keyframeName(ordinal),std::ios::binary);
+    std::vector<uint8_t> bytes(size_t(keyframe_bytes),0);
+    if(!in.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(bytes.size()))||
+       in.peek()!=std::char_traits<char>::eof()||in.bad())
+      throw std::runtime_error("Missing/truncated/extended archive keyframe");
+    auto frame=decodeKeyframe(bytes);
+    size_t tail=bytes.size()-4;
+    crc=uint32_t(takeLE(bytes,tail,4));
+    return frame;
+  }
 public:
   explicit KeyframeReader(std::filesystem::path path):path_(std::move(path)){
     std::istringstream meta(archiveText(path_/"complete.txt"));
@@ -153,14 +165,26 @@ public:
   const std::string &reason()const{return reason_;}
   size_t count()const{return count_;}
   bool hasNext()const{return !failed_&&next_<count_;}
+  uint32_t lastFrameCrc()const{
+    if(failed_||!next_)throw std::logic_error("No verified keyframe checksum");
+    return last_crc_;
+  }
+  // Random re-read is permitted only after the complete ordered pass verified
+  // all archive frames. The caller supplies that pass's CRC and sensor index,
+  // preventing accidental evidence replacement from reusing a stale pose.
+  RegisteredFrame reread(size_t ordinal,uint32_t expected_crc,uint64_t expected_index)const{
+    if(failed_||next_!=count_||!ordinal||ordinal>count_)
+      throw std::logic_error("Reread requires a fully verified archive");
+    uint32_t crc=0;
+    auto frame=load(ordinal,crc);
+    if(crc!=expected_crc||frame.identity.index!=expected_index)
+      throw std::runtime_error("Archive evidence changed since selection");
+    return frame;
+  }
   RegisteredFrame next(){
     if(!hasNext())throw std::logic_error("No remaining keyframe");
     try{
-      std::ifstream in(path_/keyframeName(next_+1),std::ios::binary);
-      std::vector<uint8_t> bytes(size_t(keyframe_bytes),0);
-      if(!in.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(bytes.size()))||
-         in.peek()!=std::char_traits<char>::eof()||in.bad())throw std::runtime_error("Missing/truncated/extended archive keyframe");
-      auto frame=decodeKeyframe(bytes);
+      auto frame=load(next_+1,last_crc_);
       if(frame.identity.index<=last_index_||frame.identity.host_us<last_host_us_)throw std::runtime_error("Nonmonotonic archive");
       ++next_;last_index_=frame.identity.index;last_host_us_=frame.identity.host_us;return frame;
     }catch(...){failed_=true;throw;}
