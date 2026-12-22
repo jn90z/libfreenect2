@@ -178,7 +178,7 @@ existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
 then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
 The direct Open3D geometry regression passed locally on the official Linux
-CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the new surface-audit CLI CI is pending. The normal portable ZIP is
+CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the new rescan CLI CI is pending. The normal portable ZIP is
 unchanged and does not contain this tool. On Linux, the branch CI acquires
 the versioned upstream SDK and validates its pinned SHA-256. This is a
 developer/CI download, never a runtime operator download.
@@ -211,3 +211,19 @@ support labels, not accuracy, coverage or completeness percentages; a green
 region may still be inaccurate, and a mesh may omit entirely unobserved
 areas. A separate physical accuracy gate is required. The audit refuses
 meshes with more than 2 million triangles.
+
+
+### Targeted rescan report (offline preview)
+
+After mesh finalization, open `rescan_map.bmp` in a local image viewer.
+Its origin is at the bottom left of the fixture ROI, not a camera image.
+Read `rescan_regions.csv` in priority order for suggested operator actions
+and target x/y coordinates in millimeters. `rescan_cells.csv` contains the
+exact region membership and supporting counts. See the architecture
+[rescan legend](component-finder-architecture.md#offline-rescan-region-guidance)
+for the six colors. Dark gray means unobserved ROI, which could be empty
+mat; blue means observed without an extracted mesh face. Green means no
+local flag, not verified geometry. The reports are local suggestions only;
+live camera navigation, rescan revision merging and scan completeness are
+not implemented. Do not replace the earlier evidence archive when acquiring
+more data.

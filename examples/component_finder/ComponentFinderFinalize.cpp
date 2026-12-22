@@ -8,6 +8,7 @@
 #include "open3d_fusion.h"
 #include "fusion_keyframes.h"
 #include "mesh_evidence.h"
+#include "rescan_guidance.h"
 #endif
 #include <charconv>
 #include <iostream>
@@ -86,6 +87,10 @@ int selfTest(){
      !std::filesystem::is_regular_file(root/"result"/"mesh_keyframes.csv")||
      !std::filesystem::is_regular_file(root/"result"/"mesh_evidence.csv")||
      !std::filesystem::is_regular_file(root/"result"/"mesh_evidence.ply")||
+     !std::filesystem::is_regular_file(root/"result"/"rescan_cells.csv")||
+     !std::filesystem::is_regular_file(root/"result"/"rescan_regions.csv")||
+     !std::filesystem::is_regular_file(root/"result"/"rescan_map.bmp")||
+     state.find("\"rescan_region_count\": ")==std::string::npos||
      state.find("\"mesh_evidence_supported_faces\": 0,")!=std::string::npos||
      state.find("\"mesh_evidence_supported_faces\": ")==std::string::npos||
      state.find("\"mesh_frames\": 2")==std::string::npos||
@@ -174,6 +179,7 @@ int run(const std::vector<std::filesystem::path> &args){
       throw std::runtime_error("Mesh audit triangle budget exceeded; use coarser voxel size");
     const MeshEvidenceIndex mesh_evidence(reader.fixture().fixture,model);
     MeshEvidenceTotals evidence_totals;
+    RescanMap rescan(reader.fixture().fixture,model);
 #endif
     // Never create an apparent finalization output if processing failed or
     // the explicit memory budget was exhausted.
@@ -213,10 +219,14 @@ int run(const std::vector<std::filesystem::path> &args){
           points[size_t(j)]={v.x()*1000,v.y()*1000,v.z()*1000}; // Open3D meters -> mm
         }
         return points;
-      });
+      },[&](const TriangleEvidence &face){rescan.addFace(face);});
       csv.close();ply.close();
       if(!csv||!ply)throw std::runtime_error("Cannot finish mesh evidence output");
     }
+    rescan.finalize();
+    write("rescan_cells.csv",[&](auto &out){return writeRescanCells(out,rescan);});
+    write("rescan_regions.csv",[&](auto &out){return writeRescanRegions(out,rescan);});
+    write("rescan_map.bmp",[&](auto &out){return writeRescanBmp(out,rescan);});
     if(!open3d::io::WriteTriangleMesh((args[1]/"experimental_mesh.ply").u8string(),*mesh))
       throw std::runtime_error("Cannot write experimental mesh");
 #endif
@@ -250,6 +260,12 @@ int run(const std::vector<std::filesystem::path> &args){
          <<"  \"mesh_evidence_insufficient_area_mm2\": "<<evidence_totals.area_mm2[1]<<",\n"
          <<"  \"mesh_evidence_unknown_area_mm2\": "<<evidence_totals.area_mm2[2]<<",\n"
          <<"  \"mesh_evidence_disagreement_area_mm2\": "<<evidence_totals.area_mm2[3]<<",\n"
+         <<"  \"rescan_cells_csv\": \"rescan_cells.csv\",\n"
+         <<"  \"rescan_regions_csv\": \"rescan_regions.csv\",\n"
+         <<"  \"rescan_map_bmp\": \"rescan_map.bmp\",\n"
+         <<"  \"rescan_region_count\": "<<rescan.regions().size()<<",\n"
+         <<"  \"rescan_grid_columns\": "<<rescan.columns()<<",\n"
+         <<"  \"rescan_grid_rows\": "<<rescan.rows()<<",\n"
          <<"  \"mesh_is_verified_geometry\": false,\n";
 #endif
       out<<"  \"side\": \""<<reader.side()

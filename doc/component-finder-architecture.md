@@ -82,8 +82,9 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Validate official pinned Open3D C++ CPU SDK on synthetic geometry with two known poses; add reproducible checksum-pinned CI acquisition and mesh tests.
 - [x] Verify full CLI and CPU geometry regression in Linux CI on the verified baseline.
 - [x] Add bounded spatial/view keyframe selection with deterministic quality tie-breaks, verified archive reread and selection audit; core tests and selected-mesh CLI passed on verified baseline.
-- [x] Add bounded per-triangle proximity/support assessment and color-coded centroid PLY; dependency-free regression passed locally.
-- [ ] Verify updated audit-enabled mesh CLI CI and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
+- [x] Add bounded per-triangle proximity/support assessment and color-coded centroid PLY; dependency-free and full CLI regression passed on verified baseline.
+- [x] Add offline coarse rescan region prioritization, metric targets and CSV/BMP reports; local regression passed.
+- [ ] Verify updated rescan-enabled mesh CLI CI and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -595,7 +596,7 @@ sidewalls are deliberately excluded from the height-error check. This is a
 noise-free software regression, not a physical metrology result.
 
 The full archive-to-mesh test with OpenCV and Open3D passed in Linux CI
-on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI is pending.
+on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI is pending.
 Remaining work: verify updated CLI/Windows SDK, compare mesh
 coordinates against physically calibrated truth, profile CPU and peak memory,
 tile long boards and select spatially diverse keyframes, refine poses, attach
@@ -681,4 +682,54 @@ surface. Thresholds are provisional; no probability/confidence percentage
 is inferred. The model readiness flags remain false. The dependency-free
 tests cover height separation, signed height voxels, a competing closer
 conflicting centroid, a bridge across missing evidence, area/count reports,
-and output limits. Updated end-to-end CI is pending.
+and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the new rescan CLI CI is pending.
+
+
+### Offline rescan region guidance
+
+The mesh finalizer now produces a schematic fixture-coordinate navigation
+map, using the same roughly 25 mm grid (at most 32 cells per axis) as spatial
+keyframe selection. All measured consensus voxel centroids and audited
+triangle centroids are assigned to their planar cells. Keep separate counts
+for each evidence classification; do not replace all-frame evidence with
+mesh-only coverage. A cell gets one principal reason by this provisional
+priority (highest first):
+
+| Reason | BMP color | Suggested action |
+| --- | --- | --- |
+| view_disagreement | Red | Check fixture stability/calibration and reacquire from distinct angles |
+| unobserved_roi | Dark gray | Check if the board actually occupies the area; capture if present |
+| mesh_missing_evidence | Purple | Reimage the region from multiple angles |
+| observed_without_mesh | Blue | Review reconstruction and acquire more data if needed |
+| insufficient_views | Amber | Capture another distinct viewing direction |
+| no_local_flag | Green | Review only, not verified |
+
+Even one contradictory voxel or face flags its cell conservatively. A cell
+with mesh but no measured centroid remains unobserved. A cell with measured
+voxels but no face centroid gets a reconstruction-review flag rather than
+an automatic demand to rescan. Every flagged cell is assigned once to a
+four-neighbor connected region of the same reason. Regions sort by reason
+priority, descending cell count, then first row-major member. The target
+is the center of the actual member cell closest to the region's mean
+position, not necessarily the bounding rectangle center. The bounding box
+may enclose unrelated cells; use the per-cell membership to locate the
+actual region.
+
+- `rescan_cells.csv`: metric cell bounds, voxel and face counts, region
+  rank and principal reason; rank zero means no local flag.
+- `rescan_regions.csv`: priority rank, reason, cell count, metric bounding
+  box, member-cell target coordinates, and suggested action.
+- `rescan_map.bmp`: schematic color grid, origin at bottom left in fixture
+  coordinates. Cell aspect ratio may differ from physical grid pitch.
+- State JSON adds filenames, region count and grid dimensions; readiness
+  flags remain false.
+
+Face audit streams observations directly to the map, without retaining a
+second face array or rereading CSV. At most 1,024 cells and 1,024 connected
+regions are held. No customer data leaves the workstation. This report
+does not infer the board outline, camera visibility, exact next camera pose,
+or required standoff; a grayscale unobserved cell may be empty mat.
+Green means merely no local flag at this coarse resolution. Hidden or
+occluded surfaces can be entirely absent from both mesh and consensus.
+No automatic stop, scan revision merging or live guidance is implemented.
+Physical validation and finer per-surface visibility remain open.

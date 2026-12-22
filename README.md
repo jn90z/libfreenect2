@@ -8,24 +8,25 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 
 ## Current development checkpoint
 
-**Last change:** Added a bounded per-triangle mesh evidence audit against the separately calculated all-frame measured consensus. Seven sample locations per triangle are classified by nearest measured voxel centroid within one reconstruction voxel, with conservative disagreement/missing/view-count labels. The experimental mesh is unchanged; a CSV and color-coded centroid PLY report local support and JSON records face counts and areas. Core evidence tests passed locally; updated mesh CLI CI pending.
+**Last change:** Added offline coarse rescan guidance from all-frame measured consensus and per-face mesh audit. A bounded fixture grid distinguishes conflicting observations, unobserved ROI, missing nearby mesh evidence, observed cells without mesh faces, insufficient views and no local flag. Adjacent cells of the same reason form ranked regions with a representative target inside the region, physical bounds and suggested operator action. CSV reports and a color-coded BMP are generated without changing evidence or mesh. Core tests passed locally; updated mesh CLI CI pending.
 
-**Last verified code baseline:** [`11e9f81`](https://github.com/jn90z/libfreenect2/commit/11e9f814da02fa54c98f9d8b97b6b1aeec623ddd) — Windows and Linux CI passed, including Open3D CPU geometry, full selected archive-to-mesh regression, checked reread and spatial keyframe selection.
+**Last verified code baseline:** [`9e6bdee`](https://github.com/jn90z/libfreenect2/commit/9e6bdee965b0fd501697c63b77a7869c90320b33) — Windows and Linux CI passed, including Open3D CPU geometry, selected archive-to-mesh and per-face evidence audit exports.
 
 | Validation | Status |
 | --- | --- |
 | Windows x64 CI (verified baseline) | Passed |
-| Linux CI / OpenCV and Open3D selected-mesh builds and tests (verified baseline) | Passed |
-| Local mesh evidence regression (current code) | Passed with C++17, optimized build and strict warnings |
-| Updated full mesh CLI and audit export | New CI pending |
+| Linux CI / full OpenCV and Open3D mesh audit builds and tests (verified baseline) | Passed |
+| Rescan map grouping, prioritization, target selection and exports (current code) | Passed locally with C++17, optimized build, strict warnings and undefined-behavior sanitizer |
+| Existing mesh evidence regression (current code) | Passed locally |
+| Updated full mesh CLI with rescan output | New CI pending |
 | Physical Kinect, macro camera, fixture, measured surface accuracy | Pending |
 | Laptop GPU and sustained resource benchmarking | Pending |
 
-[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/51100093530) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/51100093530/artifacts/17565905648) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
+[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/51105757385) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/51105757385/artifacts/17565459727) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
 
-The verified Actions artifact was 2,809,810 bytes (~2.68 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
+The verified Actions artifact was 2,811,187 bytes (~2.68 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
 
-**Next implementation target:** Verify the audit-enabled CLI CI, aggregate low-support regions into actionable rescan guidance and implement bounded tiled reconstruction for elongated boards. Continue pose refinement, physical metrology and native high-resolution/macro evidence; integrate GUI acquisition/model review. No automatic component identification until the measured-model quality gate is implemented and validated.
+**Next implementation target:** Verify the rescan-enabled CLI CI and implement bounded tiled TSDF reconstruction for elongated boards. Then add refined camera alignment, per-surface visibility and physical metrology, native high-resolution/macro evidence, operator-guided revision/rescan capture and GUI acquisition/model review. No automatic component identification until the measured-model quality gate is implemented and validated.
 
 ## Processing policy — scan first, identify later
 
@@ -95,8 +96,9 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [x] Validate official Open3D 0.18.0 CPU backend against analytic stepped geometry from two poses (local SDK regression passed); pin the Linux SDK archive SHA-256 and add automated SDK/mesh regression steps.
 - [x] Verify full archive-to-mesh CLI and CPU geometry regression in Linux CI (verified baseline).
 - [x] Implement bounded spatial/view keyframe selection, checked reread and selection audit CSV (local and updated CLI CI passed on verified baseline).
-- [x] Add per-triangle local consensus proximity audit, support/disagreement/missing labels, color-coded centroid preview and face/area summaries (core tests passed locally; full updated CLI CI pending).
-- [ ] Validate selection and surface audit at finer spatial/height resolution, Windows SDK packaging/redistribution and physical output accuracy.
+- [x] Add per-triangle local consensus proximity audit, support/disagreement/missing labels, color-coded centroid preview and face/area summaries (core and full updated CLI CI passed on verified baseline).
+- [x] Implement offline coarse rescan map and ranked connected-region suggestions with metric location, action, CSV/BMP outputs (core tests passed locally; updated CLI CI pending).
+- [ ] Validate selection, surface audit and rescan guidance at finer spatial/height resolution, Windows SDK packaging/redistribution and physical output accuracy.
 - [ ] Implement lightweight live registered geometry/coverage preview, independent of final reconstruction resolution.
 - [x] Finalize versioned capture archive after admitted frames drain; sensor-free replay rejects incomplete archives.
 - [x] Implement offline measured-surface consensus intermediate with equal weighting across coarse directions, per-voxel support/disagreement, hard voxel/view memory-count budget and deterministic CSV/PLY exports (core and OpenCV synthetic finalizer CI passed on verified baseline).
@@ -104,7 +106,7 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [ ] Implement validated final measured mesh/model handoff and automatic component analysis gate; preserve revision dependencies across targeted rescans.
 - [ ] Implement post-capture RGB-D fusion (TSDF or equivalent), refined pose alignment, measured surface/mesh generation and texture updates.
 - [ ] Integrate a responsive native 3D display with coverage, tracking state and missing/uncertain surface overlays.
-- [ ] Add next-best-view/rescan requests and configurable scan-completion criteria based on independent evidence and diminishing improvement.
+- [ ] Add live next-best-view guidance, board-outline/visibility-aware rescan requests, revision capture and configurable scan-completion criteria based on independent evidence and diminishing improvement.
 - [ ] Preserve unknown/occluded regions; never fill unseen geometry as verified or confuse CAD candidates with measured surfaces.
 - [ ] Add bounded asynchronous CPU/GPU scheduling, frame-time and memory budgets, throttling and device-loss recovery; reserve capture resources for tracking, preview and evidence persistence. Run expensive finalization and analysis as separate cancellable jobs, not on the acquisition scheduler.
 - [ ] Benchmark sustained acquisition, rendering, reconstruction and thermal behavior on actual laptop CPU/GPU hardware.
@@ -181,7 +183,7 @@ Examples (run in the extracted folder; paths are placeholders):
 .\Index-ComponentModels.ps1 -Root 'C:\Program Files\DipTrace\models3d' -Source 'DipTrace local library' -OutputTsv 'C:\PrivateScans\diptrace-models.tsv'
 ```
 
-The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly, saves admitted keyframes to a finalized private evidence archive, and integrates a bounded observed cloud, not a fused reconstruction. ComponentFinderReplay reprocesses that archive without hardware. Live/replay source-build CI passed; physical testing pending. The new optional ComponentFinderFinalize consumes a completed evidence archive and exports a derived quality-gated consensus point cloud and per-voxel evidence report; finalizer CI passed on the verified baseline. The opt-in source target `ComponentFinderMesh` additionally attempts a CPU TSDF triangle mesh (SDK geometry and selected-mesh CLI tests passed on verified baseline; updated evidence-audit CLI CI pending); it is not included in the portable ZIP. None of these outputs is a verified complete model or BOM.
+The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly, saves admitted keyframes to a finalized private evidence archive, and integrates a bounded observed cloud, not a fused reconstruction. ComponentFinderReplay reprocesses that archive without hardware. Live/replay source-build CI passed; physical testing pending. The new optional ComponentFinderFinalize consumes a completed evidence archive and exports a derived quality-gated consensus point cloud and per-voxel evidence report; finalizer CI passed on the verified baseline. The opt-in source target `ComponentFinderMesh` additionally attempts a CPU TSDF triangle mesh (SDK geometry and selected-mesh CLI tests passed on verified baseline; evidence-audit CLI passed on verified baseline; updated rescan CLI CI pending); it is not included in the portable ZIP. None of these outputs is a verified complete model or BOM.
 
 The Windows package bundles user-mode dependencies, not Windows system USB drivers. There is no required runtime downloader, installer, Kinect SDK, Python or development toolchain. Driver setup can require administrator access. See [portable and driver setup](PORTABLE.md).
 
@@ -209,6 +211,7 @@ Before resuming:
 | `examples/component_finder/ComponentFinderObserve.cpp`, `aruco_observer.h` | Optional pinned OpenCV offline detector; emits CFSCAN 3 rows |
 | `examples/component_finder/ComponentFinderLive.cpp`, `live_scan.h` | Optional direct Kinect CLI and bounded single-owner analysis worker |
 | `examples/component_finder/keyframe_archive.h`, `ComponentFinderReplay.cpp` | Lossless private frame archive, finalization and ordered sensor-free replay |
+| `examples/component_finder/rescan_guidance.h` | Coarse planar rescan regions, deterministic priority, metric targets and operator reports |
 | `examples/component_finder/mesh_evidence.h` | Bounded per-face measured-consensus proximity classifications and audit outputs |
 | `examples/component_finder/fusion_keyframes.h` | Post-capture coarse spatial/view selection and bounded reconstruction budget |
 | `examples/component_finder/fusion_input.h`, `open3d_fusion.h` | Metric RGB-D adapter and experimental opt-in Open3D CPU TSDF mesh integration |

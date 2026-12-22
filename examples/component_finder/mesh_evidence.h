@@ -120,9 +120,9 @@ struct MeshEvidenceTotals {
 };
 // Stream one CSV row and one colored centroid per face; no duplicate mesh
 // in RAM. Triangle indices refer to the extracted, unmodified mesh.
-template<class TriangleAt>
+template<class TriangleAt,class FaceVisit>
 MeshEvidenceTotals writeMeshEvidence(std::ostream &csv,std::ostream &ply,
-    const MeshEvidenceIndex &index,size_t count,TriangleAt triangleAt){
+    const MeshEvidenceIndex &index,size_t count,TriangleAt triangleAt,FaceVisit visit){
   if(!count||count>max_mesh_audit_triangles)throw std::invalid_argument("Mesh audit triangle budget exceeded");
   csv.imbue(std::locale::classic());csv<<std::setprecision(10);
   csv<<"triangle_index,center_x_mm,center_y_mm,center_z_mm,area_mm2,supported_samples,insufficient_samples,unknown_samples,disagreement_samples,max_matched_distance_mm,min_matched_views,status\n";
@@ -133,6 +133,7 @@ MeshEvidenceTotals writeMeshEvidence(std::ostream &csv,std::ostream &ply,
   for(size_t i=0;i<count;++i){
     const auto t=triangleAt(i);
     const auto r=assessTriangle(index,t[0],t[1],t[2]);
+    visit(r);
     const auto s=unsigned(r.status);
     ++totals.faces[s];totals.area_mm2[s]+=r.area_mm2;
     csv<<i<<','<<r.center_mm.x<<','<<r.center_mm.y<<','<<r.center_mm.z<<','<<r.area_mm2;
@@ -146,5 +147,10 @@ MeshEvidenceTotals writeMeshEvidence(std::ostream &csv,std::ostream &ply,
     if(!csv||!ply)throw std::runtime_error("Cannot write mesh evidence");
   }
   return totals;
+}
+template<class TriangleAt>
+MeshEvidenceTotals writeMeshEvidence(std::ostream &csv,std::ostream &ply,
+    const MeshEvidenceIndex &index,size_t count,TriangleAt triangleAt){
+  return writeMeshEvidence(csv,ply,index,count,triangleAt,[](const TriangleEvidence &){});
 }
 } // namespace component_finder::scan
