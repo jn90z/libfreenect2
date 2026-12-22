@@ -152,3 +152,19 @@ reprocesses stored frames in order without preview dropping. It produces
 observed geometry/coverage and tracking diagnostics, not a final fused mesh
 or automated BOM. The standard Windows preview does not yet include these
 OpenCV-based executables. Keep all evidence and results private.
+
+### Post-capture measured quality review (experimental)
+
+```text
+ComponentFinderFinalize result/evidence consensus-result
+```
+
+Use a fresh output directory. The optional source-build tool reprocesses the
+completed archive after the camera has stopped, groups observed measurements
+by voxel and coarse view direction, and exports `consensus.ply` (supported
+derived points only), `voxel_evidence.csv` (including insufficient and
+disagreeing voxels), per-frame pose diagnostics and `model_state.json`.
+Repeated same-view frames cannot increase the independent view count.
+This is an interim quality-filtered point cloud, not a mesh, precision
+measurement certificate or ready-to-identify component model. See
+[consensus design and tunable thresholds](component-finder-architecture.md#post-capture-measured-surface-consensus-phase-3-intermediate).

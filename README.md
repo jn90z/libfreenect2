@@ -8,26 +8,25 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 
 ## Current development checkpoint
 
-**Last change:** Implemented private lossless registered keyframe archives with calibration/fixture snapshots, per-frame CRC32 and a finalized acquisition marker. Capture saves every admitted worker frame before analysis, including pose-rejected frames; superseded preview candidates remain counted. Added a configurable disk budget/reserve and optional sensor-free ordered replay through the same worker. Synthetic archive, replay parity and failure tests passed locally; new CI and hardware are pending. No component lookup runs during capture.
+**Last change:** Added an experimental post-capture `ComponentFinderFinalize` job that consumes only completed keyframe archives. It builds a bounded, equal-view-weighted voxel consensus, reports insufficient/conflicting view evidence and exports supported derived points separately from the raw observations. Added dependency-free regression tests (passed locally) and optional OpenCV end-to-end synthetic archive test (CI pending). This is a measured-surface intermediate, not refined poses, TSDF, final mesh or BOM.
 
-**Last verified code baseline:** [`0715ae1`](https://github.com/jn90z/libfreenect2/commit/0715ae1f08742b326e1c923eeaf6e81e0a67ebda) — bounded native continuous Kinect worker and experimental `ComponentFinderLive` CLI; Windows and Linux CI passed, including the Linux detector and live CLI help smoke test.
+**Last verified code baseline:** [`f24fa23`](https://github.com/jn90z/libfreenect2/commit/f24fa23684d735faf0bdf086b492fa81673921a2) — lossless keyframe archive, explicit disk budget, capture finalization and ordered replay; Windows and Linux CI passed, including archive tests and optional replay CLI build/help.
 
 | Validation | Status |
 | --- | --- |
 | Windows x64 CI (verified baseline) | Passed |
-| Linux CI / OpenCV 4.6.0 detector / live CLI build (verified baseline) | Passed |
-| Native scan and live worker regression tests | Passed on verified baseline; updated live worker and archive tests passed locally |
-| New keyframe writer and ordered replay | Local synthetic lossless/CRC/parity tests passed; optional OpenCV replay build and physical capture pending |
-| Actual native live CLI capture | Physical testing pending; optional source-build tool, not shipped in standard Windows ZIP |
-| Synthetic serial/prefetched CFSCAN 3 replay equivalence | Passed previously |
-| Physical Kinect, macro camera and fixture accuracy testing | Pending |
+| Linux CI / optional OpenCV detector, live and replay builds (verified baseline) | Passed |
+| Archive and replay regression tests (verified baseline) | Passed |
+| Multi-view consensus core (current code) | Passed locally with C++17, optimized build and strict warnings |
+| New finalizer OpenCV build / synthetic detector-to-consensus test | CI pending; OpenCV unavailable locally |
+| Physical Kinect, macro camera, fixture, measured surface accuracy | Pending |
 | Laptop GPU and sustained resource benchmarking | Pending |
 
-[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/50975283898) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/50975283898/artifacts/17512363625) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
+[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/50977216876) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/50977216876/artifacts/17513506279) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
 
-The verified Actions artifact was 2,802,290 bytes (~2.67 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
+The verified Actions artifact was 2,804,922 bytes (~2.67 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
 
-**Next implementation target:** Verify new CI and replay with actual captured fixture evidence; integrate native GUI acquisition/coverage and a separate post-capture model refinement/fusion job. Add high-resolution color/macro keyframe storage, source sequence-gap tracking and resumable acquisition revisions. No automatic component identification or catalog lookup on the live capture path.
+**Next implementation target:** Verify the new finalizer CI, benchmark physical fixture/scan accuracy and coverage of the consensus surface, then evaluate an optional proven reconstruction backend for pose refinement and volumetric fusion. Preserve native high-resolution/macro imagery alongside evidence, and integrate GUI acquisition/model review. No automatic component identification until a separate measured-model quality gate is implemented and validated.
 
 ## Processing policy — scan first, identify later
 
@@ -79,7 +78,7 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [ ] Physically validate synchronized registered-color/depth detections as metric correspondences, including perspective, range, glare and reprojection checks; extend to calibrated color/macro pose with correct extrinsics.
 - [ ] Prove the detector-to-pose path with synthetic/recorded fixtures, including partial visibility, glare, oblique views, missing markers and wrong correspondence.
 - [x] Implement a native bounded registered-frame analysis interface: owned immutable input, monotonic session identity, host and device timestamps, fixed sensor/calibration profile, gated tracking state and telemetry.
-- [x] Implement ordered sensor-free replay of finalized CFARCHIVE 1 keyframe archives through the same bounded worker; local synthetic detector tests show identical coverage and registered PLY. Optional native OpenCV replay CI and real-frame parity pending.
+- [x] Implement ordered sensor-free replay of finalized CFARCHIVE 1 keyframe archives through the same bounded worker; local synthetic detector tests show identical coverage and registered PLY. Optional native OpenCV replay build/help passed; real-frame parity pending.
 - [x] Implement experimental direct Kinect capture CLI, no separate viewer process; rate-limited registration, optional compiled depth backend with CPU fallback, Ctrl+C/duration stop and local export (Linux build passed; physical capture pending).
 - [ ] Integrate native live acquisition/coverage controls into ComponentFinder GUI; validate freehand movement, distance and orientation with physical fixture.
 - [ ] Connect calibrated macro/USB camera and still-image sources; distinguish their measurement resolution and camera transforms.
@@ -96,7 +95,9 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [ ] Evaluate a pinned, optional Open3D or equivalent native reconstruction backend with CPU fallback and verified redistribution terms.
 - [ ] Implement lightweight live registered geometry/coverage preview, independent of final reconstruction resolution.
 - [x] Finalize versioned capture archive after admitted frames drain; sensor-free replay rejects incomplete archives.
-- [ ] Implement finalized measured mesh/model handoff and automatic component analysis gate; preserve revision dependencies across targeted rescans.
+- [x] Implement offline measured-surface consensus intermediate with equal weighting across coarse directions, per-voxel support/disagreement, hard voxel/view memory-count budget and deterministic CSV/PLY exports (core tests passed locally; optional OpenCV finalizer CI pending).
+- [x] Export explicit measured-consensus state with geometry completeness and automatic-identification readiness false; retain fixture/camera snapshots and source archive path.
+- [ ] Implement validated final measured mesh/model handoff and automatic component analysis gate; preserve revision dependencies across targeted rescans.
 - [ ] Implement post-capture RGB-D fusion (TSDF or equivalent), refined pose alignment, measured surface/mesh generation and texture updates.
 - [ ] Integrate a responsive native 3D display with coverage, tracking state and missing/uncertain surface overlays.
 - [ ] Add next-best-view/rescan requests and configurable scan-completion criteria based on independent evidence and diminishing improvement.
@@ -176,7 +177,7 @@ Examples (run in the extracted folder; paths are placeholders):
 .\Index-ComponentModels.ps1 -Root 'C:\Program Files\DipTrace\models3d' -Source 'DipTrace local library' -OutputTsv 'C:\PrivateScans\diptrace-models.tsv'
 ```
 
-The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly, saves admitted keyframes to a finalized private evidence archive, and integrates a bounded observed cloud, not a fused reconstruction. ComponentFinderReplay reprocesses that archive without hardware. Updated CLI CI and physical testing are pending. CLI outputs are observed registered points and planar coverage, not a watertight model or a completed BOM.
+The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly, saves admitted keyframes to a finalized private evidence archive, and integrates a bounded observed cloud, not a fused reconstruction. ComponentFinderReplay reprocesses that archive without hardware. Live/replay source-build CI passed; physical testing pending. The new optional ComponentFinderFinalize consumes a completed evidence archive and exports a derived quality-gated consensus point cloud and per-voxel evidence report; new finalizer CI is pending. None of these outputs is a watertight mesh or a completed BOM.
 
 The Windows package bundles user-mode dependencies, not Windows system USB drivers. There is no required runtime downloader, installer, Kinect SDK, Python or development toolchain. Driver setup can require administrator access. See [portable and driver setup](PORTABLE.md).
 
@@ -204,6 +205,7 @@ Before resuming:
 | `examples/component_finder/ComponentFinderObserve.cpp`, `aruco_observer.h` | Optional pinned OpenCV offline detector; emits CFSCAN 3 rows |
 | `examples/component_finder/ComponentFinderLive.cpp`, `live_scan.h` | Optional direct Kinect CLI and bounded single-owner analysis worker |
 | `examples/component_finder/keyframe_archive.h`, `ComponentFinderReplay.cpp` | Lossless private frame archive, finalization and ordered sensor-free replay |
+| `examples/component_finder/surface_consensus.h`, `consensus_io.h`, `ComponentFinderFinalize.cpp` | Offline multi-view weighted surface consensus, unresolved evidence reporting and derived model state |
 | `examples/component_finder/scan_session.h`, `scan_io.h` | Bounded registered cloud, planar coverage, manifests and evidence exports |
 | `examples/component_finder/ComponentFinderScan.cpp` | Offline scan CLI and hardware/performance diagnostics |
 | `tests/`, `.github/workflows/modern-build.yml` | Regression tests, portable build and CI |

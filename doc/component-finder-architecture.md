@@ -68,7 +68,7 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Export same-retained-frame viewer bundles and test rectified pixel-to-metric pose input conversion without OpenCV. Windows build and Linux detector CI passed; physical export accuracy remains pending.
 - [ ] Measure the actual 29 x 59 inch fixture usable ROI and validate detector residuals, accuracy and viewing distance.
 - [x] Add immutable registered-frame input, monotonic host/session identity, raw device timestamps and sequence numbers, fixed per-session camera profile and tracking state.
-- [x] Implement finalized registered-keyframe archive replay through the same bounded interface; synthetic detector test proves identical registered PLY and coverage. Actual camera-data parity remains to validate.
+- [x] Implement finalized registered-keyframe archive replay through the same bounded interface; synthetic detector test proves identical registered PLY and coverage. Linux replay source build/help passed; actual camera-data parity remains to validate.
 - [x] Implement experimental direct Kinect CLI and locally test bounded latest-candidate worker with superseded frames and graceful stop. Linux build and help smoke test passed; physical capture pending.
 - [x] Persist all admitted worker frames to a private lossless registered-keyframe archive with CRC and disk limits; finalization marker at stop.
 - [ ] Attach worker to ComponentFinder GUI, add separately bounded explicit full-resolution/macro evidence persistence and track complete source sequence gaps/health.
@@ -81,7 +81,8 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 ### P2 — guided acquisition and post-capture reconstruction
 - [ ] Evaluate Open3D C++ optional backend with pinned prebuilt binaries/packages. Use RGB-D odometry or known fiducial pose; do not duplicate the underlying reconstruction algorithms.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
-- [ ] Separate lightweight capture-time coverage/preview from a cancellable post-capture measured-model finalization job before recognition.
+- [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core tests passed locally; optional detector-to-consensus CI pending.
+- [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
 - [ ] Integrate post-capture TSDF or equivalent volumetric fusion, refine alignment, reconstruct observed surfaces, generate textured meshes and preserve unknown/occluded cells. Keep reference CAD geometry separate from measured mesh.
 - [ ] Track viewing directions, frame quality, depth confidence, surface normals, reprojection residuals and expected observable surface coverage. Use next-best-view suggestions and a configurable stop condition based on improvement plateau.
 - [ ] Add native live preview, coverage overlay, scan rescan requests and separate geometry/BOM completeness indicators; never claim complete hidden geometry.
@@ -477,5 +478,64 @@ component detection or part lookup. It is an observed-cloud parity baseline and
 a source for later reconstruction. Synthetic dependency-free tests verify
 bit-exact frames, CRC/profile corruption rejection, incomplete archive
 rejection, storage failure propagation, hard frame limit and byte-identical
-coverage/registered PLY between capture and ordered replay. Native OpenCV replay
-build and real hardware capture remain pending.
+coverage/registered PLY between capture and ordered replay. Native OpenCV replay build/help passed Linux CI; real hardware capture remains pending.
+
+### Post-capture measured surface consensus (Phase 3 intermediate)
+
+`ComponentFinderFinalize <result/evidence> <new-output-folder>` is a separate
+experimental OpenCV-enabled source-build target. It reads only finalized
+CFARCHIVE 1 data through the checksummed reader, re-detects fixture markers,
+rigidly registers accepted poses, then accumulates measured points inside the
+fixture ROI. Pose-rejected frames are not integrated. The sensor, preview
+worker, OCR, CAD matching and catalog are not involved. Read and validate all
+archived frames before creating the derived result directory.
+
+For each spatial voxel, hold one streaming centroid, color mean, sample count
+and Welford within-view squared deviation per coarse view ID. Each direction
+contributes equally to the derived centroid/color regardless of sample count
+or repeated frames; samples within a direction are averaged. Across-direction
+centroid RMS and maximum deviation from their mean, and within-direction RMS,
+remain separate metrics. These describe local agreement at the chosen voxel
+scale, **not absolute accuracy, independent calibrated uncertainty, or
+proof of true surface completeness**. Direction IDs are the existing global
+20-degree heuristic, not per-surface independence. Voxel boundaries can split
+a real surface, and points inside one voxel can represent multiple surfaces;
+no pose optimization, robust outlier removal beyond the support gates, or
+interpolation of missing regions is claimed.
+
+Default voxel size comes from the fixture profile, minimum views defaults to
+max(2, fixture.min_views), maximum centroid deviation defaults to half the
+voxel size. Options: `--voxel-mm 0.5..100`, `--min-views 2..64`,
+`--max-spread-mm N` (0 < N <= 100), `--max-pairs N` (1–2,000,000;
+default 1,000,000). These are provisional engineering thresholds, not sensor
+precision. Limit is the number of voxel/direction entries, not guaranteed
+RAM. Exhaustion fails the entire job rather than truncating silently. Storage
+is a bounded map, and CSV/PLY exports stream without constructing another
+full-sized point cloud.
+
+Outputs:
+
+- `consensus.ply`: derived centroid and equal-direction mean RGB of only
+  voxels satisfying distinct-view count and maximum centroid deviation.
+  Coordinates in meters. No faces or inferred hidden geometry.
+- `voxel_evidence.csv`: all observed voxel aggregates with counts, centroid
+  in mm, between/within-view spread and supported/insufficient/disagreement
+  state. Absent voxels are unknown, not free space.
+- `consensus_frames.csv`: per input frame marker count, pose state/residuals
+  and accepted ROI point count.
+- `camera.cfcamera`, `fixture.cffixture`, `source.txt`: local input calibration
+  snapshots and source archive path; preserve the input archive separately.
+- `model_state.json` (written last): input/frame counts, thresholds, support
+  statistics, capture stop reason, `geometry_complete=false`,
+  `ready_for_automatic_identification=false`, `bom_complete=false`. An empty
+  supported surface returns nonzero with diagnostic exports. A failed budget,
+  corrupt input or other processing error cannot publish a normal model state.
+
+Dependency-free tests prove equal-direction weighting under repeated frames,
+support/disagreement, within-view variance, invalid-pose/ROI exclusion and
+fail-closed budget. Optional OpenCV synthetic integration test generates two
+translated fixture-marker keyframes and validates detector → archive →
+consensus result; new CI pending. Physical metrology and uncertainty validation,
+pose refinement, a proven volumetric fusion/mesh backend and genuine measured
+model readiness remain open. The optional finalizer remains outside the
+standard Windows ZIP until OpenCV packaging is validated.

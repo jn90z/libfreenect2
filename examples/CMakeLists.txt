@@ -126,6 +126,14 @@ if(COMPONENT_FINDER_OPENCV)
   if(MINGW)
     target_link_options(ComponentFinderReplay PRIVATE -municode)
   endif()
+  add_executable(ComponentFinderFinalize component_finder/ComponentFinderFinalize.cpp
+    component_finder/surface_consensus.h component_finder/consensus_io.h)
+  target_compile_features(ComponentFinderFinalize PRIVATE cxx_std_17)
+  target_include_directories(ComponentFinderFinalize PRIVATE ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(ComponentFinderFinalize PRIVATE ${OpenCV_LIBS} Threads::Threads)
+  if(MINGW)
+    target_link_options(ComponentFinderFinalize PRIVATE -municode)
+  endif()
   # No install rule until Windows dependency and notice packaging is validated.
 endif()
 

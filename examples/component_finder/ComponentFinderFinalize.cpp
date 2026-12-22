@@ -1,0 +1,160 @@
+// Sensor-free post-capture measured surface refinement. Consumes only finalized
+// archives; no CAD, part lookup, OCR, or camera acquisition. The derived
+// consensus cloud is a quality-gated intermediate, not a finalized mesh.
+#include "keyframe_archive.h"
+#include "aruco_observer.h"
+#include "consensus_io.h"
+#include <charconv>
+#include <iostream>
+
+namespace {
+using namespace component_finder::scan;
+double number(const std::string &value){
+  std::istringstream in(value);in.imbue(std::locale::classic());
+  double n=0;std::string tail;
+  if(!(in>>n)||(in>>tail)||!std::isfinite(n))throw std::runtime_error("Invalid numeric option");
+  return n;
+}
+size_t integer(const std::string &value){
+  size_t n=0;const auto r=std::from_chars(value.data(),value.data()+value.size(),n);
+  if(r.ec!=std::errc{}||r.ptr!=value.data()+value.size())throw std::runtime_error("Invalid integer option");
+  return n;
+}
+ConsensusConfig options(const std::vector<std::filesystem::path> &args,const Fixture &fixture){
+  ConsensusConfig c;c.voxel_mm=fixture.voxel_mm;c.min_views=std::max(2u,fixture.min_views);
+  bool explicit_spread=false;std::vector<std::string> used;
+  for(size_t i=2;i<args.size();i+=2){
+    if(i+1==args.size())throw std::runtime_error("Option value missing");
+    const auto key=args[i].u8string(),value=args[i+1].u8string();
+    if(std::find(used.begin(),used.end(),key)!=used.end())throw std::runtime_error("Duplicate option");
+    used.push_back(key);
+    if(key=="--voxel-mm")c.voxel_mm=number(value);
+    else if(key=="--max-spread-mm"){c.max_centroid_deviation_mm=number(value);explicit_spread=true;}
+    else if(key=="--min-views"){const auto n=integer(value);if(n>64)throw std::runtime_error("Invalid view count");c.min_views=unsigned(n);}
+    else if(key=="--max-pairs")c.pair_budget=integer(value);
+    else throw std::runtime_error("Unknown option: "+key);
+  }
+  if(!explicit_spread)c.max_centroid_deviation_mm=c.voxel_mm*.5;
+  if(!valid(c))throw std::runtime_error("Invalid consensus configuration");
+  return c;
+}
+int run(const std::vector<std::filesystem::path> &args);
+int selfTest(){
+  struct Temp {
+    std::filesystem::path path;
+    ~Temp(){std::error_code ec;std::filesystem::remove_all(path,ec);}
+  };
+  const auto root=std::filesystem::temp_directory_path()/("cf-finalize-test-"+std::to_string(
+    std::chrono::steady_clock::now().time_since_epoch().count()));
+  if(!std::filesystem::create_directory(root))throw std::runtime_error("Test temp folder collision");
+  Temp temp{root};
+  CameraProfile camera;camera.fx=camera.fy=400;camera.cx=256;camera.cy=212;
+  FixtureProfile fixture{"synthetic",1,{200,200,10,200,200,5,5,100,10,2,.75},0,
+    {{10,0,0,80},{11,200,0,80},{12,0,200,80}}};
+  KeyframeWriter writer(root/"evidence",fixture,camera,2);
+  const auto dictionary=cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_1000);
+  for(unsigned i=0;i<2;++i){
+    RegisteredFrame f;f.identity={i+1,i*1000,0,0,0,0};
+    f.depth_mm.assign(live_pixels,1000);f.rgb.assign(live_pixels,0xffffff);
+    const auto draw=[&](int id,int x,int y){
+      cv::Mat marker;cv::aruco::drawMarker(dictionary,id,32,marker,1);
+      for(int r=0;r<32;++r)for(int c=0;c<32;++c){
+        const uint32_t intensity=marker.at<uint8_t>(r,c);
+        f.rgb[size_t(y+r)*live_width+size_t(x+c)]=intensity*0x010101u;
+      }
+    };
+    const int shift=int(i)*200;
+    draw(10,100+shift,230);draw(11,180+shift,230);draw(12,100+shift,150);
+    writer.append(f);
+  }
+  writer.finalize("top","duration");
+  const int result=run({root/"evidence",root/"result"});
+  if(result!=0)throw std::runtime_error("Synthetic archive detector-to-consensus failed");
+  const auto state=archiveText(root/"result"/"model_state.json");
+  if(state.find("\"ready_for_automatic_identification\": false")==std::string::npos||
+     state.find("\"frames_with_roi_samples\": 2")==std::string::npos)
+    throw std::runtime_error("Synthetic finalization state invalid");
+  return 0;
+}
+int run(const std::vector<std::filesystem::path> &args){
+  if(args.size()==1&&args[0]=="--self-test"){
+    try{return selfTest();}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
+  }
+  if(args.size()==1&&args[0]=="--help"){
+    std::cout<<"ComponentFinderFinalize <finalized-evidence-folder> <new-output-folder>\n"
+      <<"  [--voxel-mm 0.5..100] [--min-views 2..64] [--max-spread-mm N] [--max-pairs N]\n"
+      <<"Offline equal-view surface consensus; derived observed points, not a final mesh or BOM.\n";return 0;
+  }
+  if(args.size()<2){std::cerr<<"Use --help for usage.\n";return 2;}
+  try{
+    if(std::filesystem::exists(args[1]))throw std::runtime_error("Output folder already exists");
+    KeyframeReader reader(args[0]);
+    if(!reader.count())throw std::runtime_error("No archived frames");
+    const auto config=options(args,reader.fixture().fixture);
+    SurfaceConsensus model(reader.fixture().fixture,config);
+    PoseTracker tracker(reader.fixture());
+    size_t processed=0,rejected=0;
+    std::ostringstream frames;frames.imbue(std::locale::classic());frames<<std::setprecision(8);
+    frames<<"frame_index,marker_count,state,view_id,rms_mm,max_error_mm,roi_points\n";
+    while(reader.hasNext()){
+      const auto f=reader.next();
+      const auto gray=grayImage(f);
+      const auto obs=detectFixtureMarkers(reader.fixture(),reader.camera(),gray,f.depth_mm);
+      const auto tracking=tracker.update(obs);
+      size_t accepted=0;
+      if(tracking.pose)accepted=model.addFrame(sampleRectifiedKinect(reader.camera(),f),tracking.pose->anchors,tracking.view_id);
+      else ++rejected;
+      frames<<f.identity.index<<','<<obs.size()<<','<<trackingName(tracking.state)<<',';
+      if(tracking.pose)frames<<tracking.view_id<<','<<tracking.pose->rms_mm<<','<<tracking.pose->max_error_mm;
+      else frames<<",,";
+      frames<<','<<accepted<<'\n';
+      ++processed;
+      if(processed%50==0)std::cout<<"Processed "<<processed<<'/'<<reader.count()<<" archived frames ("<<model.pairs()<<" voxel/view pairs)\n";
+    }
+    if(processed!=reader.count())throw std::runtime_error("Incomplete archive processing");
+    const auto counts=model.counts();
+    // Never create an apparent finalization output if processing failed or
+    // the explicit memory budget was exhausted.
+    if(!std::filesystem::create_directory(args[1]))throw std::runtime_error("Output folder already exists");
+    const auto write=[&](const char *name,auto emit){
+      std::ofstream out(args[1]/name,std::ios::binary);
+      if(!out||!emit(out))throw std::runtime_error(std::string("Cannot write ")+name);
+      out.close();if(!out)throw std::runtime_error(std::string("Cannot finish ")+name);
+    };
+    write("camera.cfcamera",[&](auto &out){return writeCameraProfile(out,reader.camera());});
+    write("fixture.cffixture",[&](auto &out){return writeFixtureProfile(out,reader.fixture());});
+    write("source.txt",[&](auto &out){
+      out<<std::filesystem::absolute(args[0]).u8string()<<'\n';return bool(out);
+    });
+    write("consensus_frames.csv",[&](auto &out){out<<frames.str();return bool(out);});
+    write("voxel_evidence.csv",[&](auto &out){return writeConsensusCsv(out,model);});
+    write("consensus.ply",[&](auto &out){return writeConsensusPly(out,model);});
+    write("model_state.json",[&](auto &out){
+      out.imbue(std::locale::classic());out<<std::setprecision(10);
+      out<<"{\n  \"schema\": 1,\n  \"stage\": \"measured_consensus\",\n  \"side\": \""<<reader.side()
+         <<"\",\n  \"capture_stop_reason\": \""<<reader.reason()
+         <<"\",\n  \"processed_frames\": "<<processed<<",\n  \"pose_rejected_frames\": "<<rejected
+         <<",\n  \"frames_with_roi_samples\": "<<model.acceptedFrames()<<",\n  \"accepted_samples\": "<<model.acceptedSamples()
+         <<",\n  \"voxel_mm\": "<<config.voxel_mm<<",\n  \"min_views\": "<<config.min_views
+         <<",\n  \"max_centroid_deviation_mm\": "<<config.max_centroid_deviation_mm<<",\n  \"voxel_view_budget\": "<<config.pair_budget
+         <<",\n  \"voxel_view_pairs\": "<<model.pairs()<<",\n  \"observed_voxels\": "<<counts.observed
+         <<",\n  \"supported_voxels\": "<<counts.supported<<",\n  \"insufficient_view_voxels\": "<<counts.insufficient_views
+         <<",\n  \"disagreement_voxels\": "<<counts.disagreement
+         <<",\n  \"geometry_complete\": false,\n  \"ready_for_automatic_identification\": false,\n  \"bom_complete\": false\n}\n";
+      return bool(out);
+    });
+    std::cout<<"Supported "<<counts.supported<<" of "<<counts.observed<<" observed voxels; "
+      <<counts.insufficient_views<<" need more views; "<<counts.disagreement<<" disagree. Derived points only.\n";
+    return counts.supported?0:1;
+  }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
+}
+}
+#ifdef _WIN32
+int wmain(int argc,wchar_t **argv){
+  std::vector<std::filesystem::path> args;for(int i=1;i<argc;++i)args.emplace_back(argv[i]);return run(args);
+}
+#else
+int main(int argc,char **argv){
+  std::vector<std::filesystem::path> args;for(int i=1;i<argc;++i)args.emplace_back(argv[i]);return run(args);
+}
+#endif
