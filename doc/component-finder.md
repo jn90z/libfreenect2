@@ -175,10 +175,13 @@ measurement certificate or ready-to-identify component model. See
 With OpenCV 4.6.0 and the Open3D 0.18.0 C++ SDK installed, reconfigure the
 existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 `-DCOMPONENT_FINDER_OPEN3D=ON`. Point `Open3D_DIR` at the SDK CMake config
-if required. Build `ComponentFinderMesh` and run its conditional CTest
-`component_mesh_synthetic` before attempting physical scans. Neither the SDK
-build nor the mesh test has been verified yet; the normal portable ZIP is
-unchanged and does not contain this tool.
+if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
+then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
+The direct Open3D geometry regression passed locally on the official Linux
+CPU SDK; full archive-to-mesh CLI CI is pending. The normal portable ZIP is
+unchanged and does not contain this tool. On Linux, the branch CI acquires
+the versioned upstream SDK and validates its pinned SHA-256. This is a
+developer/CI download, never a runtime operator download.
 
 ```text
 ComponentFinderMesh result/evidence mesh-result --voxel-mm 5

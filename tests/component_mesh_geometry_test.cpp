@@ -1,0 +1,81 @@
+// Exercise the actual Open3D CPU backend with analytically rendered depth,
+// not a hardware recording. Units and transforms are intentionally tested
+// on two surfaces at known heights and two differently positioned views.
+#include "component_finder/open3d_fusion.h"
+#include <iostream>
+using namespace component_finder::scan;
+namespace {
+void check(bool ok,const char *msg){if(!ok)throw std::runtime_error(msg);}
+RegisteredFrame render(const Fixture &fixture,const CameraProfile &camera,
+                       const AnchorTriplet &anchors,uint64_t index){
+  const auto pose=estimatePose(fixture,anchors);
+  check(bool(pose),"synthetic pose");
+  RegisteredFrame frame;
+  frame.identity.index=index;
+  frame.depth_mm.resize(live_pixels);
+  frame.rgb.resize(live_pixels);
+  // Ray-plane intersection in fixture coordinates: the PCB is z=0 mm,
+  // with an 80 x 60 mm raised rectangle at z=20 mm. The first visible
+  // intersection wins. Vertical sidewalls are deliberately not rendered.
+  const Vec3 eye=pose->toFixtureMm({});
+  for(size_t y=0;y<live_height;++y)for(size_t x=0;x<live_width;++x){
+    const Vec3 ray{(double(x)+camera.pixel_center-camera.cx)/camera.fx,
+                   (double(y)+camera.pixel_center-camera.cy)/camera.fy,1};
+    const Vec3 direction{1000*dot(ray,pose->x_axis),1000*dot(ray,pose->y_axis),1000*dot(ray,pose->z_axis)};
+    if(direction.z>=0)continue;
+    const auto t=(20-eye.z)/direction.z;
+    const double px=eye.x+t*direction.x,py=eye.y+t*direction.y;
+    const bool raised=t>0&&px>=60&&px<=140&&py>=50&&py<=110;
+    const double z=raised?t:-eye.z/direction.z;
+    if(z<=0)continue;
+    const size_t i=y*live_width+x;
+    frame.depth_mm[i]=float(z*1000);
+    frame.rgb[i]=raised?0x00ff0000:0x0000ff00;
+  }
+  return frame;
+}
+}
+int main(){
+  try{
+    const Fixture fixture{200,160,10,200,160,5,10,60,5,2,.75};
+    CameraProfile camera;camera.fx=camera.fy=400;camera.cx=256;camera.cy=212;
+    Open3DFusion fusion(fixture,5);
+    const AnchorTriplet a{{-.1,.08,1},{.1,.08,1},{-.1,-.08,1}};
+    // Second view uses genuine rotation around camera y as well as offset.
+    const double angle=.12;
+    const Vec3 origin{-.15,.08,.9},x{std::cos(angle),0,std::sin(angle)},y{0,-1,0};
+    const AnchorTriplet b{origin,origin-x*(-.2),origin-y*(-.16)};
+    fusion.add(camera,render(fixture,camera,a,1),a);
+    fusion.add(camera,render(fixture,camera,b,2),b);
+    check(fusion.frames()==2,"two integrated frames");
+    auto blank=render(fixture,camera,a,3);
+    std::fill(blank.depth_mm.begin(),blank.depth_mm.end(),0.f);
+    fusion.add(camera,blank,a);
+    check(fusion.frames()==2,"empty depth must not count as integrated");
+    auto invalid=a;invalid.y_marker=invalid.x_marker;
+    bool rejected=false;
+    try{fusion.add(camera,blank,invalid);}catch(const std::invalid_argument&){rejected=true;}
+    check(rejected&&fusion.frames()==2,"invalid pose must not reuse a previous pose");
+    auto mesh=fusion.extract();
+    check(!mesh->triangles_.empty(),"empty surface");
+    size_t base=0,raised=0;
+    double max_error=0;
+    for(const auto &v:mesh->vertices_){
+      const Vec3 p{v.x()*1000,v.y()*1000,v.z()*1000};
+      check(insideFusionRoi(fixture,p),"mesh escaped fixture ROI");
+      // Exclude a 20 mm boundary band where absent sidewalls and the
+      // truncation band make height ambiguous. Check only known interiors.
+      if(p.x>80&&p.x<120&&p.y>70&&p.y<90){
+        ++raised;max_error=std::max(max_error,std::abs(p.z-20));
+      }else if(p.x>20&&p.x<40&&p.y>20&&p.y<140){
+        ++base;max_error=std::max(max_error,std::abs(p.z));
+      }
+    }
+    check(base>=20&&raised>=10,"missing known surface interiors");
+    check(max_error<=5,"synthetic height error exceeds one voxel");
+    std::cout<<"Open3D mesh: "<<mesh->vertices_.size()<<" vertices, "<<mesh->triangles_.size()
+      <<" triangles; "<<base<<" base and "<<raised<<" raised interior vertices; max error "
+      <<max_error<<" mm\n";
+    return 0;
+  }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
+}

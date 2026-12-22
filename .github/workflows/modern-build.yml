@@ -20,6 +20,30 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCOMPONENT_FINDER_OPENCV=ON -DDEPENDS_DIR=OFF -DENABLE_CUDA=OFF -DENABLE_OPENCL=OFF -DENABLE_VAAPI=OFF -DENABLE_TEGRAJPEG=OFF -DBUILD_OPENNI2_DRIVER=OFF
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
+      # Exercise the optional SDK only on the ComponentFinder branch. Keep
+      # runtime packaging and ordinary driver tests independent of this SDK.
+      - name: Acquire pinned Open3D CPU SDK
+        if: github.ref == 'refs/heads/component-finder'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y libc++1
+          sdk="$RUNNER_TEMP/cf-open3d"
+          mkdir -p "$sdk"
+          archive="$sdk/open3d.tar.xz"
+          curl --fail --location --retry 3 --max-time 180 \
+            https://github.com/isl-org/Open3D/releases/download/v0.18.0/open3d-devel-linux-x86_64-cxx11-abi-0.18.0.tar.xz \
+            -o "$archive"
+          echo "77069cabc84ec1ffb6f95874d8dfdaa9a451c0f5406a14981e7c863dbe8f817a  $archive" | sha256sum --check
+          tar -xJf "$archive" -C "$sdk"
+          echo "CF_OPEN3D_DIR=$sdk/open3d-devel-linux-x86_64-cxx11-abi-0.18.0/lib/cmake/Open3D" >> "$GITHUB_ENV"
+      - name: Build and test experimental mesh backend
+        if: github.ref == 'refs/heads/component-finder'
+        shell: bash
+        run: |
+          cmake -S . -B build -DCOMPONENT_FINDER_OPEN3D=ON -DOpen3D_DIR="$CF_OPEN3D_DIR"
+          cmake --build build --parallel 2 --target ComponentFinderMesh component_mesh_geometry_test
+          ctest --test-dir build --output-on-failure -R '^component_mesh_(geometry|synthetic)$'
   windows:
     runs-on: windows-2022
     env:

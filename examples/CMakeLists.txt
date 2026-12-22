@@ -146,6 +146,12 @@ if(COMPONENT_FINDER_OPENCV)
     target_compile_definitions(ComponentFinderMesh PRIVATE CF_OPEN3D_FUSION=1)
     target_include_directories(ComponentFinderMesh PRIVATE ${OpenCV_INCLUDE_DIRS})
     target_link_libraries(ComponentFinderMesh PRIVATE Open3D::Open3D ${OpenCV_LIBS} Threads::Threads)
+    # Imported Open3D targets are scoped to this directory. Define the geometry
+    # regression here and register it with CTest in the root CMakeLists.
+    add_executable(component_mesh_geometry_test ../tests/component_mesh_geometry_test.cpp)
+    target_include_directories(component_mesh_geometry_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(component_mesh_geometry_test PRIVATE cxx_std_17)
+    target_link_libraries(component_mesh_geometry_test PRIVATE Open3D::Open3D Threads::Threads)
     if(MINGW)
       target_link_options(ComponentFinderMesh PRIVATE -municode)
     endif()

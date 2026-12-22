@@ -9,7 +9,7 @@ Maintainer: Joseph Niksa. This branch is a PCB reverse-engineering application; 
 | Acquisition | Timestamped color, IR and metric depth; ownership and lifetime | Existing libfreenect2 + KinectV2Viewer, PLY snapshots and recording/replay |
 | Calibration | Intrinsics, distortion, fixture fiducials and per-frame pose | Versioned depth-camera profiles and synchronized viewer bundles; geometry-only pose tracking; opt-in offline OpenCV detector verified in Linux CI; experimental direct live CLI pending physical validation |
 | Registered scan | Bounded frame processing, coverage and observed geometry | Native C++17 scan session and CLI |
-| Reconstruction | Robust tracking, volumetric fusion, mesh and visibility | Opt-in Open3D CPU source integration (unvalidated); registered cloud is NOT fused mesh |
+| Reconstruction | Robust tracking, volumetric fusion, mesh and visibility | Opt-in Open3D CPU source integration (synthetic geometry validated); registered cloud is NOT fused mesh |
 | PCB interpretation | Board plane, outlines, component instances, silkscreen association | Manual image observations; automated segmentation planned |
 | Reference library | Model metadata, geometry search, learned crops | Local SQLite catalog, CAD inventory, basic dimension matching |
 | Review and BOM | Evidence, operator selection, verified vs unknown MPN | Existing ComponentFinder GUI and CSV export |
@@ -79,7 +79,8 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [ ] Gate: live and replay paths produce equivalent processing from the same calibrated frames; invalid poses cannot update coverage.
 
 ### P2 — guided acquisition and post-capture reconstruction
-- [ ] Evaluate Open3D C++ optional backend with pinned prebuilt binaries/packages. Use RGB-D odometry or known fiducial pose; do not duplicate the underlying reconstruction algorithms.
+- [x] Validate official pinned Open3D C++ CPU SDK on synthetic geometry with two known poses; add reproducible checksum-pinned CI acquisition and mesh tests.
+- [ ] Verify full CLI CI and Windows packaging/redistribution; use RGB-D odometry or known fiducial pose rather than duplicate reconstruction algorithms.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -107,7 +108,7 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 
 - [OpenKinect/libfreenect2](https://github.com/OpenKinect/libfreenect2): existing capture and registration foundation; preserve the project's license and citation notices.
 - [OpenCV](https://github.com/opencv/opencv): proposed calibration and image processing.
-- [Open3D](https://github.com/isl-org/Open3D): experimental optional reconstruction source backend (SDK validation pending); [RGB-D integration tutorial](https://www.open3d.org/docs/release/tutorial/pipelines/rgbd_integration.html).
+- [Open3D](https://github.com/isl-org/Open3D): experimental optional reconstruction source backend (local synthetic geometry validated); [RGB-D integration tutorial](https://www.open3d.org/docs/release/tutorial/pipelines/rgbd_integration.html).
 - [COLMAP](https://colmap.github.io/): possible separate photogrammetry backend for high-resolution still images.
 - [Open CASCADE](https://dev.opencascade.org/): proposed CAD import/tessellation; review licensing and transitive dependencies before distribution.
 - [Tesseract](https://github.com/tesseract-ocr/tesseract): proposed local OCR.
@@ -548,7 +549,11 @@ finalizer with an additional [Open3D 0.18.0](https://github.com/isl-org/Open3D/t
 CPU `UniformTSDFVolume` (MIT upstream; see its license and dependency notices
 before redistribution). It does not change the normal portable build or start
 during capture. The standard Ubuntu 24.04 runner lacks the desired SDK package;
-no unreviewed PPA or download has been introduced into CI.
+the ComponentFinder branch Linux CI now downloads the official versioned
+CPU C++11 ABI SDK, checks the observed SHA-256 before unpacking, and builds
+the mesh CLI plus synthetic geometry test separately from normal driver tests.
+The checksum was calculated locally from the upstream release asset (GitHub
+release metadata did not publish an independent digest). No SDK is redistributed.
 
 - The native adapter passes optical-axis depth in meters, packed RGB converted
   to three channels, and a row-major world-to-camera rigid transform. The
@@ -572,10 +577,21 @@ no unreviewed PPA or download has been introduced into CI.
   volume-voxel and triangle counts. Mesh verified, geometry complete, and
   automatic-identification readiness are all false.
 
-The adapter is tested independently of the SDK. The conditional end-to-end
-synthetic archive test is added but not yet run against Open3D. Remaining work:
-pin and validate the SDK/toolchain, compare mesh coordinates against calibrated
-truth, profile CPU and peak memory, tile long boards and select spatially diverse
-keyframes, refine poses, attach per-surface support, and enable a separate
-validated measured-model handoff. GPU integration is deferred until the CPU
-path has a correct, measured baseline.
+The adapter is tested independently of the SDK. The actual Open3D 0.18.0
+backend was also compiled and executed locally, using g++ C++17 with strict
+warnings, its official CPU SDK and local Debian libc++ runtime. The deterministic
+geometry test ray-casts two planar surfaces (0 mm and 20 mm), with translated
+and rotated camera poses and a 5 mm fusion grid. It requires at least 20 base and
+10 raised interior vertices, checks every vertex is within the fixture ROI,
+bounds interior height error to one voxel, and rejects empty/invalid-pose
+updates. Result: 1,448 vertices, 2,638 triangles; 96 base and 32 raised interior
+vertices, maximum height error 0.053793 mm. The boundary band and unrendered
+sidewalls are deliberately excluded from the height-error check. This is a
+noise-free software regression, not a physical metrology result.
+
+The conditional full archive-to-mesh test with OpenCV and Open3D is awaiting
+the new CI run. Remaining work: verify full CLI/Windows SDK, compare mesh
+coordinates against physically calibrated truth, profile CPU and peak memory,
+tile long boards and select spatially diverse keyframes, refine poses, attach
+per-surface support, and enable a separate validated measured-model handoff.
+GPU integration is deferred until the CPU path has a measured baseline.
