@@ -85,7 +85,8 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Add bounded per-triangle proximity/support assessment and color-coded centroid PLY; dependency-free and full CLI regression passed on verified baseline.
 - [x] Add offline coarse rescan region prioritization, metric targets and CSV/BMP reports; local and rescan CLI regression passed on verified baseline.
 - [x] Implement bounded overlapping planar TSDF tiles, rectangular audit index and actual SDK long-plane/empty-tile regression.
-- [ ] Verify updated tile-enabled mesh CLI CI and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
+- [x] Conservative frustum admission and seam-strip presence diagnostics; local actual SDK replay-equivalence regression passed.
+- [ ] Verify admission-enabled CLI CI, geometric seam correspondence and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -597,7 +598,7 @@ sidewalls are deliberately excluded from the height-error check. This is a
 noise-free software regression, not a physical metrology result.
 
 The full archive-to-mesh test with OpenCV and Open3D passed in Linux CI
-on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI is pending.
+on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam diagnostics CLI pending.
 Remaining work: verify updated CLI/Windows SDK, compare mesh
 coordinates against physically calibrated truth, profile CPU and peak memory,
 validate tile seams and improve spatially diverse keyframe selection, refine poses, attach
@@ -683,7 +684,7 @@ surface. Thresholds are provisional; no probability/confidence percentage
 is inferred. The model readiness flags remain false. The dependency-free
 tests cover height separation, signed height voxels, a competing closer
 conflicting centroid, a bridge across missing evidence, area/count reports,
-and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI CI is pending.
+and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam diagnostics CLI pending.
 
 
 ### Offline rescan region guidance
@@ -747,7 +748,7 @@ span. Tile volume resolution is the largest core dimension plus eight and
 is capped at 200 cubed. Vertical tiling is not implemented; excessive height
 or tile count fails without silently relaxing the voxel pitch.
 
-The same selected, checksum-verified frames are reread in archive order
+Admitted selected, checksum-verified frames are reread in archive order
 for each tile; the existing metric ROI depth mask and world-to-camera
 pose remain unchanged. Only one uniform CPU TSDF volume is alive at a
 time. Remove faces outside the fixture and retain overlapping tile faces
@@ -756,13 +757,19 @@ Concatenate the resulting meshes in fixture coordinates and recompute
 normals. Empty tiles remain empty. Halo context reduces intentional
 seam strips, but duplicate/misaligned seam vertices, cracks or overlap
 can remain; no geometric welding or watertightness claim. The shape
-is still experimental. Every frame replay is currently attempted for
-every tile, even if it cannot see that tile; this is bounded but not
-optimized. Future per-tile view selection must preserve halo support.
+is still experimental. Project all eight corners of the entire cubic
+volume (not just the core) using the selected metric pose and corrected
+pinhole intrinsics. Cull only when every corner is outside the same
+frustum plane, with a two-pixel guard and floating-point epsilon. Do
+not cull using observed surface footprints: free-space TSDF evidence may
+extend toward the camera. The single-tile path still integrates all selected
+frames. Admission is planned before archive rereads; a tile without an
+admitted frame does not allocate a volume, and every selected frame must
+be represented by at least one tile.
 
 Limits: 64 tiles, 8M voxels per tile, 256 distinct selected frames,
-2.048 billion potential voxel/frame visits (sum of allocated tile voxels
-times frame count), 2M combined mesh triangles and an 8M-slot rectangular
+2.048 billion potential voxel/frame visits (sum of tile voxels
+times their admitted frame counts), 2M combined mesh triangles and an 8M-slot rectangular
 evidence lookup. These are deterministic count limits, not measured peak
 RAM, IO or wall-clock guarantees. The combined mesh and measured consensus
 remain in RAM. An oversized job fails with a diagnostic rather than
@@ -783,5 +790,18 @@ geometry checks; physical seam alignment remains unvalidated.
 passes and owned triangle counts. State JSON retains `mesh_voxels` as
 peak per-tile volume voxel count (unchanged for one tile), adds total tile
 voxels, tile count and tile frame passes; `mesh_frames` remains the unique
-selected-frame count. `mesh_seams_validated` and geometry readiness are false.
-Updated full CLI CI is pending.
+selected-frame count. Added culled-frame counts and elapsed milliseconds
+per tile, total reconstruction elapsed milliseconds and potential voxel/frame
+visits. Timings include per-tile replay and extraction, but exclude the
+earlier consensus/selection pass, output writing and later evidence audit.
+`mesh_seams.csv` reports every shared core edge, adjacent tile IDs and
+triangle centroid counts in a one-voxel strip on each side, with
+both_present, one_sided or both_empty state. This diagnostic does not prove
+geometric correspondence, absence of cracks or watertightness.
+`mesh_seams_validated` and geometry readiness remain false.
+
+Actual CPU SDK regression: two complementary close views of the analytic
+1.1 m board used 14 instead of 22 tile/frame integrations. Triangle indices
+and counts matched full replay; vertex positions agreed within 1 nm.
+This is a synthetic replay equivalence test, not physical accuracy or
+a sustained laptop speed benchmark. Updated full CLI CI is pending.

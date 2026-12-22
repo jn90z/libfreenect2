@@ -28,6 +28,23 @@ int main(){
     FusionTilePlan costly=plan;costly.total_voxels=max_tiled_voxel_integrations;
     rejected=false;try{costly.validateWork(2);}catch(const std::invalid_argument&){rejected=true;}
     check(rejected,"total work cap");
+    CameraProfile camera;camera.fx=camera.fy=400;camera.cx=256;camera.cy=212;
+    const auto pose=estimatePose(board,{{-.25,.025,.5},{-.05,.025,.5},{-.25,-.135,.5}});
+    check(bool(pose),"valid camera pose");
+    check(tileMayIntersectCamera(plan.tiles.front(),camera,*pose)&&
+      !tileMayIntersectCamera(plan.tiles.back(),camera,*pose),"near and far frustum admission");
+    const auto admitted=planTileAdmissions(plan,1,[&](const FusionTile &tile,size_t){
+      return tileMayIntersectCamera(tile,camera,*pose);
+    });
+    check(admitted.integrations>0&&admitted.integrations<plan.tiles.size()&&
+      admitted.voxel_frame_visits<plan.total_voxels,"work accounting");
+    rejected=false;try{planTileAdmissions(plan,1,[](const FusionTile&,size_t){return false;});}
+    catch(const std::runtime_error&){rejected=true;}
+    check(rejected,"unrepresented selected frame rejected");
+    std::vector<size_t> faces(plan.tiles.size(),0);faces[0]=1;
+    const auto seams=auditTileSeams(plan,faces,[&](size_t){return Vec3{plan.tiles[0].x1_mm-1,20,0};});
+    check(seams.size()==plan.tiles.size()-1&&std::string(seams[0].state())=="one_sided"&&
+      std::string(seams.back().state())=="both_empty","seam presence diagnostics");
     SurfaceConsensus model(board,{3,1.5,2,100});
     MeshEvidenceIndex evidence(board,model);
     check(!evidence.nearest({1200,10,0}).distance_mm,"rectangular audit accepts long board");

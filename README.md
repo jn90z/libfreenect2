@@ -8,26 +8,24 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 
 ## Current development checkpoint
 
-**Last change:** Implemented bounded overlapping CPU TSDF tiles for long PCBs. Small fixtures retain the original uniform volume; larger fixtures automatically partition XY without implicit voxel coarsening, replay the selected frames into one tile at a time, and concatenate centroid-owned surface triangles in fixture coordinates. An analytic 1.1 m plane produced 8,322 triangles across 11 tiles on the actual pinned Open3D SDK; seam-adjacent test bands had triangles on both sides and an unobserved far tile stayed empty. This is not physical or watertight seam validation. Added tile audit CSV and rectangular evidence indexing. Core and SDK tests passed locally; updated CLI CI pending.
+**Last change:** Added conservative full-volume camera-frustum admission to post-capture tiled CPU TSDF reconstruction. Skip archive rereads and integration only when a tile's entire cube, including halo, is outside a guarded camera frustum. The actual pinned Open3D synthetic 1.1 m board regression reduced tile/frame integrations from 22 to 14 (36% fewer), with identical triangle topology and vertex positions within 1 nm. Added per-tile timing, actual pass/work counts and adjacent seam-strip presence reports (not seam correspondence or welding).
 
-**Last verified code baseline:** [`88d4607`](https://github.com/jn90z/libfreenect2/commit/88d4607c57f69a48bf7a955ac007ab6b3dc18942) — Windows and Linux CI passed, including the full Open3D mesh, evidence audit and rescan guidance exports.
+**Last verified code baseline:** [`af47d59`](https://github.com/jn90z/libfreenect2/commit/af47d59567cc97e8ea719696f3e7547b85321ca0) — Windows and Linux CI passed, including bounded tiled mesh CLI, evidence and rescan outputs.
 
 | Validation | Status |
 | --- | --- |
-| Windows x64 CI (verified baseline) | Passed |
-| Linux CI / selected-mesh, evidence audit and rescan outputs (verified baseline) | Passed |
-| Tile planner and rectangular evidence grid (current code) | Passed locally with C++17, optimized build and strict warnings |
-| Open3D small and long synthetic mesh geometry, seam bands and empty tile (current code) | Passed locally on the official pinned CPU SDK |
-| Existing mesh evidence regression (current code) | Passed locally |
-| Updated full mesh CLI with tile reports | New CI pending |
+| Windows and Linux CI (verified baseline) | Passed |
+| Core tile admission, work bounds and seam diagnostics (current code) | Passed locally, C++17 strict warnings |
+| Actual Open3D full vs culled replay, stepped/long plane, empty tile and seam strips (current code) | Passed locally on pinned CPU SDK |
+| Updated full mesh CLI with admission and seam reports | New CI pending |
 | Physical Kinect, macro camera, fixture, measured surface/seam accuracy | Pending |
 | Laptop GPU and sustained resource benchmarking | Pending |
 
-[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/51126674044) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/51126674044/artifacts/17576502880) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
+[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/51149913772) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/51149913772/artifacts/17587190189) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
 
-The verified Actions artifact was 2,812,703 bytes (~2.68 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
+The verified Actions artifact was 2,814,171 bytes (~2.68 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
 
-**Next implementation target:** Verify tile-enabled CLI CI and add tile-specific frame admission, seam correspondence/quality checks and benchmark reconstruction time and memory. Continue refined camera alignment, per-surface visibility, physical metrology, native high-resolution/macro evidence, operator-guided revision/rescan capture and GUI review. No automatic component identification until the measured-model quality gate is implemented and validated.
+**Next implementation target:** Verify admission/seam-report CLI CI and add geometric correspondence across adjacent tile seams (distance and normal disagreement), benchmark reconstruction time and memory on a real workstation, and refine camera alignment and per-surface visibility. Continue physical metrology, native high-resolution/macro evidence, operator-guided revision/rescan capture and GUI review. No automatic identification until the measured-model quality gate is implemented and validated.
 
 ## Processing policy — scan first, identify later
 
@@ -99,8 +97,9 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [x] Implement bounded spatial/view keyframe selection, checked reread and selection audit CSV (local and updated CLI CI passed on verified baseline).
 - [x] Add per-triangle local consensus proximity audit, support/disagreement/missing labels, color-coded centroid preview and face/area summaries (core and full updated CLI CI passed on verified baseline).
 - [x] Implement offline coarse rescan map and ranked connected-region suggestions with metric location, action, CSV/BMP outputs (core and updated CLI CI passed on verified baseline).
-- [x] Implement bounded overlapping planar TSDF tiles and rectangular evidence audit; local core and actual Open3D long-plane, seam-band and empty-tile tests passed (updated full CLI CI pending).
-- [ ] Validate seams, optimize per-tile frame admission, benchmark and physically test selection, surface audit and rescan guidance; Windows SDK packaging/redistribution pending.
+- [x] Implement bounded overlapping planar TSDF tiles and rectangular evidence audit; local core and actual Open3D long-plane, seam-band and empty-tile tests passed; tiled CLI CI passed on verified baseline.
+- [x] Conservative full-volume frustum admission with bounded work, replay-equivalence regression, per-tile timing and seam-strip presence reporting (local tests passed; updated CLI CI pending).
+- [ ] Geometric seam correspondence/weld quality, measured resource benchmarks and physical selection, surface audit and rescan testing; Windows SDK packaging/redistribution pending.
 - [ ] Implement lightweight live registered geometry/coverage preview, independent of final reconstruction resolution.
 - [x] Finalize versioned capture archive after admitted frames drain; sensor-free replay rejects incomplete archives.
 - [x] Implement offline measured-surface consensus intermediate with equal weighting across coarse directions, per-voxel support/disagreement, hard voxel/view memory-count budget and deterministic CSV/PLY exports (core and OpenCV synthetic finalizer CI passed on verified baseline).
@@ -185,7 +184,7 @@ Examples (run in the extracted folder; paths are placeholders):
 .\Index-ComponentModels.ps1 -Root 'C:\Program Files\DipTrace\models3d' -Source 'DipTrace local library' -OutputTsv 'C:\PrivateScans\diptrace-models.tsv'
 ```
 
-The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly, saves admitted keyframes to a finalized private evidence archive, and integrates a bounded observed cloud, not a fused reconstruction. ComponentFinderReplay reprocesses that archive without hardware. Live/replay source-build CI passed; physical testing pending. The new optional ComponentFinderFinalize consumes a completed evidence archive and exports a derived quality-gated consensus point cloud and per-voxel evidence report; finalizer CI passed on the verified baseline. The opt-in source target `ComponentFinderMesh` additionally attempts a CPU TSDF triangle mesh (SDK geometry and selected-mesh CLI tests passed on verified baseline; evidence-audit CLI passed on verified baseline; rescan CLI passed on verified baseline; updated tiled CLI CI pending); it is not included in the portable ZIP. None of these outputs is a verified complete model or BOM.
+The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly, saves admitted keyframes to a finalized private evidence archive, and integrates a bounded observed cloud, not a fused reconstruction. ComponentFinderReplay reprocesses that archive without hardware. Live/replay source-build CI passed; physical testing pending. The new optional ComponentFinderFinalize consumes a completed evidence archive and exports a derived quality-gated consensus point cloud and per-voxel evidence report; finalizer CI passed on the verified baseline. The opt-in source target `ComponentFinderMesh` additionally attempts a CPU TSDF triangle mesh (SDK geometry and selected-mesh CLI tests passed on verified baseline; evidence-audit CLI passed on verified baseline; rescan CLI passed on verified baseline; tiled CLI passed on verified baseline; current admission/seam CLI CI pending); it is not included in the portable ZIP. None of these outputs is a verified complete model or BOM.
 
 The Windows package bundles user-mode dependencies, not Windows system USB drivers. There is no required runtime downloader, installer, Kinect SDK, Python or development toolchain. Driver setup can require administrator access. See [portable and driver setup](PORTABLE.md).
 
@@ -213,7 +212,7 @@ Before resuming:
 | `examples/component_finder/ComponentFinderObserve.cpp`, `aruco_observer.h` | Optional pinned OpenCV offline detector; emits CFSCAN 3 rows |
 | `examples/component_finder/ComponentFinderLive.cpp`, `live_scan.h` | Optional direct Kinect CLI and bounded single-owner analysis worker |
 | `examples/component_finder/keyframe_archive.h`, `ComponentFinderReplay.cpp` | Lossless private frame archive, finalization and ordered sensor-free replay |
-| `examples/component_finder/fusion_tiles.h` | Bounded planar TSDF tile plan, overlapping volumes and work budget |
+| `examples/component_finder/fusion_tiles.h` | Bounded planar TSDF tile plan, overlapping volumes, guarded frustum admission, work budget and seam-strip presence |
 | `examples/component_finder/rescan_guidance.h` | Coarse planar rescan regions, deterministic priority, metric targets and operator reports |
 | `examples/component_finder/mesh_evidence.h` | Bounded per-face measured-consensus proximity classifications and audit outputs |
 | `examples/component_finder/fusion_keyframes.h` | Post-capture coarse spatial/view selection and bounded reconstruction budget |

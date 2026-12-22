@@ -112,6 +112,31 @@ int main(){
       }
       check(left&&right,"missing seam-adjacent triangles");
     }
+    check(tiled.seams.size()==plan.tiles.size()-1,"seam report count");
+    for(const auto &seam:tiled.seams)check(seam.first_faces&&seam.second_faces,"seam report presence");
+    // Two closer, complementary views of the long board. Compare the
+    // admitted path against full replay on the actual SDK, not just math.
+    const AnchorTriplet left{{-.25,.05,.5},{-.05,.05,.5},{-.25,-.11,.5}},
+      right{{-.85,.05,.5},{-.65,.05,.5},{-.85,-.11,.5}};
+    auto fl=render(long_board,camera,left,3),fr=render(long_board,camera,right,4);
+    std::fill(fl.depth_mm.begin(),fl.depth_mm.end(),500.f);
+    std::fill(fr.depth_mm.begin(),fr.depth_mm.end(),500.f);
+    const auto pl=estimatePose(long_board,left),pr=estimatePose(long_board,right);
+    check(pl&&pr,"admission poses");
+    const auto frameAt=[&](size_t i){return i?std::make_pair(fr,right):std::make_pair(fl,left);};
+    const auto full=reconstructTiles(long_board,camera,plan,2,frameAt,2000000);
+    const auto culled=reconstructTiles(long_board,camera,plan,2,frameAt,2000000,
+      [&](const FusionTile &tile,size_t i){return tileMayIntersectCamera(tile,camera,i?*pr:*pl);});
+    check(culled.total_integrations<full.total_integrations&&culled.voxel_frame_visits<full.voxel_frame_visits,
+      "admission must reduce work");
+    check(culled.tile_faces==full.tile_faces&&culled.mesh->vertices_.size()==full.mesh->vertices_.size()&&
+      culled.mesh->triangles_==full.mesh->triangles_,"culled geometry topology differs from full replay");
+    for(size_t i=0;i<full.mesh->vertices_.size();++i)
+      check((culled.mesh->vertices_[i]-full.mesh->vertices_[i]).norm()<1e-9,
+        "culled vertex differs from full replay");
+    std::cout<<"Frustum admission: "<<culled.total_integrations<<" of "<<full.total_integrations
+      <<" tile-frame integrations; identical mesh geometry; full "<<full.elapsed_ms
+      <<" ms, admitted "<<culled.elapsed_ms<<" ms\n";
     // A partial observation must leave empty tiles, not fill unseen areas.
     for(size_t y=0;y<live_height;++y)for(size_t x=150;x<live_width;++x)
       fa.depth_mm[y*live_width+x]=0;

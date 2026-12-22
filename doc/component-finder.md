@@ -178,7 +178,7 @@ existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
 then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
 The direct Open3D geometry regression passed locally on the official Linux
-CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the new tiled CLI CI is pending. The normal portable ZIP is
+CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam diagnostics CLI CI is pending. The normal portable ZIP is
 unchanged and does not contain this tool. On Linux, the branch CI acquires
 the versioned upstream SDK and validates its pinned SHA-256. This is a
 developer/CI download, never a runtime operator download.
@@ -233,7 +233,11 @@ more data.
 
 The mesh CLI automatically chooses multiple overlapping planar volumes if
 the single cube exceeds the voxel limit. `mesh_tiles.csv` reports the
-metric tile bounds, integration passes and owned faces. A previously
+metric tile bounds, admitted and culled frame passes, owned faces and
+elapsed milliseconds. Whole-volume frustum admission preserves the halo
+and skips only frames that cannot see it; one tile retains full replay.
+`mesh_seams.csv` records triangle presence in adjacent one-voxel seam strips.
+One-sided strips suggest a region to inspect, not necessarily a defect. A previously
 unobserved tile remains empty. The official CPU SDK passed a synthetic
 1.1 m plane test; physical seam accuracy, cracks and weld quality have
 not been validated. No change to the portable Windows package. Tile

@@ -91,6 +91,9 @@ int selfTest(){
      !std::filesystem::is_regular_file(root/"result"/"rescan_regions.csv")||
      !std::filesystem::is_regular_file(root/"result"/"rescan_map.bmp")||
      !std::filesystem::is_regular_file(root/"result"/"mesh_tiles.csv")||
+     !std::filesystem::is_regular_file(root/"result"/"mesh_seams.csv")||
+     state.find("\"mesh_tile_frame_culled\": 0,")==std::string::npos||
+     state.find("\"mesh_seam_count\": 0,")==std::string::npos||
      state.find("\"mesh_tile_count\": 1,")==std::string::npos||
      state.find("\"rescan_region_count\": ")==std::string::npos||
      state.find("\"mesh_evidence_supported_faces\": 0,")!=std::string::npos||
@@ -169,11 +172,19 @@ int run(const std::vector<std::filesystem::path> &args){
     const auto selection=selectFusionKeyframes(candidates);
     if(selection.indices.empty())throw std::runtime_error("No usable fusion candidates");
     const MeshEvidenceIndex mesh_evidence(reader.fixture().fixture,model);
+    std::vector<Pose> selected_poses;
+    for(auto i:selection.indices){
+      const auto pose=estimatePose(reader.fixture().fixture,candidates[i].anchors);
+      if(!pose)throw std::runtime_error("Invalid selected fusion pose");
+      selected_poses.push_back(*pose);
+    }
     const auto reconstruction=reconstructTiles(reader.fixture().fixture,reader.camera(),tile_plan,
       selection.indices.size(),[&](size_t i){
         const auto &c=candidates[selection.indices[i]];
         return std::make_pair(reader.reread(c.ordinal,c.crc,c.frame_index),c.anchors);
-      },max_mesh_audit_triangles);
+      },max_mesh_audit_triangles,[&](const FusionTile &tile,size_t i){
+        return tile_plan.tiles.size()==1||tileMayIntersectCamera(tile,reader.camera(),selected_poses.at(i));
+      });
     const auto &mesh=reconstruction.mesh;
     if(mesh->triangles_.size()>max_mesh_audit_triangles)
       throw std::runtime_error("Mesh audit triangle budget exceeded; use coarser voxel size");
@@ -224,12 +235,21 @@ int run(const std::vector<std::filesystem::path> &args){
     }
     write("mesh_tiles.csv",[&](auto &out){
       out.imbue(std::locale::classic());out<<std::setprecision(10);
-      out<<"tile_index,x_min_mm,y_min_mm,x_max_mm,y_max_mm,volume_voxels,frame_integrations,owned_triangles\n";
+      out<<"tile_index,x_min_mm,y_min_mm,x_max_mm,y_max_mm,volume_voxels,frame_integrations,owned_triangles,culled_frames,elapsed_ms\n";
       for(size_t i=0;i<tile_plan.tiles.size();++i){
         const auto &t=tile_plan.tiles[i];
         out<<i<<','<<t.x0_mm<<','<<t.y0_mm<<','<<t.x1_mm<<','<<t.y1_mm<<','<<t.grid.voxels<<','
-           <<reconstruction.tile_integrations[i]<<','<<reconstruction.tile_faces[i]<<'\n';
+           <<reconstruction.tile_integrations[i]<<','<<reconstruction.tile_faces[i]<<','
+           <<reconstruction.unique_frames-reconstruction.tile_integrations[i]<<','<<reconstruction.tile_elapsed_ms[i]<<'\n';
       }
+      return bool(out);
+    });
+    write("mesh_seams.csv",[&](auto &out){
+      out.imbue(std::locale::classic());out<<std::setprecision(10);
+      out<<"first_tile,second_tile,axis,coordinate_mm,along_min_mm,along_max_mm,first_strip_faces,second_strip_faces,state\n";
+      for(const auto &s:reconstruction.seams)
+        out<<s.first<<','<<s.second<<','<<s.axis<<','<<s.coordinate_mm<<','<<s.along_min_mm<<','
+           <<s.along_max_mm<<','<<s.first_faces<<','<<s.second_faces<<','<<s.state()<<'\n';
       return bool(out);
     });
     rescan.finalize();
@@ -258,7 +278,13 @@ int run(const std::vector<std::filesystem::path> &args){
          <<"  \"mesh_voxels\": "<<tile_plan.peak_voxels<<",\n"
          <<"  \"mesh_tile_count\": "<<tile_plan.tiles.size()<<",\n"
          <<"  \"mesh_total_tile_voxels\": "<<tile_plan.total_voxels<<",\n"
-         <<"  \"mesh_tile_frame_integrations\": "<<tile_plan.tiles.size()*reconstruction.unique_frames<<",\n"
+         <<"  \"mesh_tile_frame_integrations\": "<<reconstruction.total_integrations<<",\n"
+         <<"  \"mesh_tile_frame_culled\": "<<tile_plan.tiles.size()*reconstruction.unique_frames-reconstruction.total_integrations<<",\n"
+         <<"  \"mesh_potential_voxel_frame_visits\": "<<reconstruction.voxel_frame_visits<<",\n"
+         <<"  \"mesh_reconstruction_elapsed_ms\": "<<reconstruction.elapsed_ms<<",\n"
+         <<"  \"mesh_seams_csv\": \"mesh_seams.csv\",\n"
+         <<"  \"mesh_seam_count\": "<<reconstruction.seams.size()<<",\n"
+         <<"  \"mesh_one_sided_seams\": "<<std::count_if(reconstruction.seams.begin(),reconstruction.seams.end(),[](const TileSeam &s){return bool(s.first_faces)!=bool(s.second_faces);})<<",\n"
          <<"  \"mesh_tiles_csv\": \"mesh_tiles.csv\",\n"
          <<"  \"mesh_seams_validated\": false,\n"
          <<"  \"mesh_triangles\": "<<mesh->triangles_.size()<<",\n"

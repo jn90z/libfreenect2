@@ -9,6 +9,7 @@
 #include <open3d/io/TriangleMeshIO.h>
 #include <open3d/pipelines/integration/UniformTSDFVolume.h>
 #include <cstring>
+#include <chrono>
 
 namespace component_finder::scan {
 class Open3DFusion {
@@ -69,25 +70,40 @@ public:
 struct TiledMeshResult {
   std::shared_ptr<open3d::geometry::TriangleMesh> mesh;
   std::vector<size_t> tile_faces,tile_integrations;
-  size_t unique_frames=0;
+  std::vector<double> tile_elapsed_ms;
+  std::vector<TileSeam> seams;
+  size_t unique_frames=0,total_integrations=0;
+  uint64_t voxel_frame_visits=0;
+  double elapsed_ms=0;
 };
-// Replay the same selected frames into each tile in the same order.
+// Replay admitted selected frames in their original order.
 // Only one TSDF volume is alive at a time. Crop by triangle centroid
 // ownership, not by vertex, to avoid intentionally cutting a seam strip.
 // Overlap improves context but this is not a welded/watertight mesh.
-template<class FrameAt>
+template<class FrameAt,class Admission>
 TiledMeshResult reconstructTiles(const Fixture &fixture,const CameraProfile &camera,
-    const FusionTilePlan &plan,size_t count,FrameAt frameAt,size_t triangle_limit){
-  plan.validateWork(count);
+    const FusionTilePlan &plan,size_t count,FrameAt frameAt,size_t triangle_limit,Admission admits){
+  using Clock=std::chrono::steady_clock;
+  const auto start=Clock::now();
+  const auto admissions=planTileAdmissions(plan,count,admits);
   TiledMeshResult result;
   result.mesh=std::make_shared<open3d::geometry::TriangleMesh>();
-  for(const auto &tile:plan.tiles){
+  result.total_integrations=admissions.integrations;
+  result.voxel_frame_visits=admissions.voxel_frame_visits;
+  for(size_t t=0;t<plan.tiles.size();++t){
+    const auto tile_start=Clock::now();
+    const auto &tile=plan.tiles[t];
+    const auto &indices=admissions.frames[t];
+    if(indices.empty()){
+      result.tile_integrations.push_back(0);result.tile_faces.push_back(0);
+      result.tile_elapsed_ms.push_back(0);continue;
+    }
     Open3DFusion fusion(fixture,tile.grid);
-    for(size_t i=0;i<count;++i){
+    for(size_t i:indices){
       const auto entry=frameAt(i);
       fusion.add(camera,entry.first,entry.second);
     }
-    if(fusion.frames()!=count)throw std::runtime_error("Selected frame had no usable fusion pixels");
+    if(fusion.frames()!=indices.size())throw std::runtime_error("Selected frame had no usable fusion pixels");
     result.tile_integrations.push_back(fusion.frames());
     auto local=fusion.extract(plan.tiles.size()>1);
     if(plan.tiles.size()>1){
@@ -106,10 +122,25 @@ TiledMeshResult reconstructTiles(const Fixture &fixture,const CameraProfile &cam
     // Open3D concatenates mesh buffers and reindexes the local triangles.
     // Vertex colors stay RGB; normals are recomputed after assembly.
     *result.mesh+=*local;
+    result.tile_elapsed_ms.push_back(std::chrono::duration<double,std::milli>(Clock::now()-tile_start).count());
   }
   if(result.mesh->triangles_.empty())throw std::runtime_error("No surface triangles within ROI");
   result.mesh->ComputeVertexNormals();
   result.unique_frames=count;
+  result.seams=auditTileSeams(plan,result.tile_faces,[&](size_t i){
+    const auto &t=result.mesh->triangles_.at(i);
+    const Eigen::Vector3d c=(result.mesh->vertices_.at(size_t(t[0]))+
+      result.mesh->vertices_.at(size_t(t[1]))+result.mesh->vertices_.at(size_t(t[2])))*(1000.0/3.0);
+    return Vec3{c.x(),c.y(),c.z()};
+  });
+  result.elapsed_ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
   return result;
+}
+// Reference full replay for regression comparisons and small callers.
+template<class FrameAt>
+TiledMeshResult reconstructTiles(const Fixture &fixture,const CameraProfile &camera,
+    const FusionTilePlan &plan,size_t count,FrameAt frameAt,size_t triangle_limit){
+  return reconstructTiles(fixture,camera,plan,count,frameAt,triangle_limit,
+    [](const FusionTile&,size_t){return true;});
 }
 } // namespace component_finder::scan
