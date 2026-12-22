@@ -35,6 +35,9 @@ jobs:
         run: |
           $env:PATH = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin;$env:PATH"
           ctest --test-dir build -C Release --output-on-failure
+      - name: Test local CAD model inventory
+        shell: pwsh
+        run: ./scripts/Test-ComponentModelInventory.ps1
       - name: Package portable preview
         shell: pwsh
         run: |
@@ -46,7 +49,7 @@ jobs:
           Copy-Item APACHE20,GPL2,CONTRIB,CREDITS.md portable/licenses/
           Copy-Item PORTABLE.md portable/README.md
           Copy-Item doc/component-finder.md portable/COMPONENT-FINDER.md
-          Copy-Item scripts/Verify-Portable.ps1 portable/
+          Copy-Item scripts/Verify-Portable.ps1,scripts/Index-ComponentModels.ps1,scripts/Start-ComponentFinder.ps1 portable/
           foreach ($dll in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
             if (!(Test-Path "portable/$dll")) { throw "Missing app-local runtime: $dll" }
           }

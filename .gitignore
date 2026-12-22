@@ -167,3 +167,8 @@ KinectV2Viewer.settings
 # Private ComponentFinder data (never commit customer inspection data)
 *.cfproj
 ComponentFinder.catalog.sqlite3*
+
+# Suggested local private model inventory/scan directories
+/componentfinder-data/
+/componentfinder-models/
+*.model-inventory.tsv

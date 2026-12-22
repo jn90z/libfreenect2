@@ -20,13 +20,14 @@ namespace {
 using namespace component_finder;
 using Microsoft::WRL::ComPtr;
 enum Id { import_id=100, prev_id,next_id,cal_id,new_id,evidence_id,save_id,load_id,export_id,
-  side_id,scale_id,list_id,ref_id,kind_id,mark_id,mfr_id,mpn_id,notes_id,verified_id,apply_id,fit_id,learn_id,package_id,import_catalog_id };
+  side_id,scale_id,list_id,ref_id,kind_id,mark_id,mfr_id,mpn_id,notes_id,verified_id,apply_id,fit_id,learn_id,package_id,import_catalog_id,import_models_id,model_choice_id,choose_model_id };
 enum class Mode { add,evidence,calibrate };
 constexpr size_t none=static_cast<size_t>(-1);
 struct State {
   std::unique_ptr<Catalog> catalog;
+  std::vector<ModelCandidate> model_candidates;
   Project project; size_t image=none, selected=none; std::vector<uint32_t> pixels;
-  HWND window{},list{},ref{},kind{},mark{},mfr{},mpn{},notes{},verified{},scale{},side{},status{},hint{},package{};
+  HWND window{},list{},ref{},kind{},mark{},mfr{},mpn{},notes{},verified{},scale{},side{},status{},hint{},package{},model_choice{};
   RECT canvas{}; double zoom=1,offset_x=0,offset_y=0;
   bool dragging=false,panning=false,dirty=false; POINT start{},last{};
   Mode mode=Mode::add;
@@ -100,12 +101,25 @@ std::string summary(const State &s,const Component &c) {
           msg+="\r\nSize candidates:";
           for(const auto &candidate:candidates) msg+=" "+candidate.kind+" "+candidate.package+";";
         }
-        msg+="\r\nLocal references: "+std::to_string(s.catalog->sampleCount());
+        msg+="\r\nLocal references: "+std::to_string(s.catalog->sampleCount())+" | CAD records: "+std::to_string(s.catalog->modelCount());
       } catch(...) { msg+=" | Catalog unavailable"; }
     } else if(c.kind=="Resistor"||c.kind=="Capacitor") { auto p=packageHint(d); if(!p.empty()) msg+=" | Package hint: "+p; }
   } else msg+=" | Calibrate photo for dimensions";
   if(c.kind=="Resistor") if(auto v=resistorOhms(c.marking)) msg+=" | "+number(*v)+" ohms (marking hint)";
   return msg;
+}
+void refreshModels(State &s,const Component *c) {
+  s.model_candidates.clear();
+  SendMessageW(s.model_choice,CB_RESETCONTENT,0,0);
+  if(!c||!s.catalog)return;
+  try {
+    s.model_candidates=s.catalog->matchModels(componentEvidence(s.project,*c),c->kind=="Unknown"?"":c->kind);
+    for(const auto &candidate:s.model_candidates) {
+      const auto &m=candidate.model;
+      auto label=wide((m.manufacturer.empty()?"":m.manufacturer+" ")+(m.mpn.empty()?m.label:m.mpn)+" | "+number(candidate.error*100)+"% geometry error");
+      SendMessageW(s.model_choice,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));
+    }
+  }catch(...) {s.model_candidates.clear();SendMessageW(s.model_choice,CB_RESETCONTENT,0,0);}
 }
 void select(State &s,size_t n) {
   const auto previous=s.selected;
@@ -114,7 +128,7 @@ void select(State &s,size_t n) {
   Component empty; const auto &c=s.selected==none?empty:s.project.components[n];
   set(s.ref,c.refdes);set(s.kind,c.kind);set(s.mark,c.marking);set(s.mfr,c.manufacturer);set(s.mpn,c.mpn);set(s.notes,c.notes);
   SendMessageW(s.verified,BM_SETCHECK,c.verified?BST_CHECKED:BST_UNCHECKED,0);
-  set(s.hint,s.selected==none?"Select or add a component.":summary(s,c)); redraw(s);
+  set(s.hint,s.selected==none?"Select or add a component.":summary(s,c)); refreshModels(s,s.selected==none?nullptr:&c);redraw(s);
 }
 void list(State &s) {
   SendMessageW(s.list,LB_RESETCONTENT,0,0);
@@ -187,6 +201,12 @@ void command(State &s,int id,int notification) {
     auto n=SendMessageW(s.list,LB_GETCURSEL,0,0); if(apply(s)&&n!=LB_ERR) { select(s,size_t(n)); list(s); } return;
   }
   if(notification!=BN_CLICKED) return;
+  std::optional<ModelReference> chosen;
+  if(id==choose_model_id) {
+    const auto i=SendMessageW(s.model_choice,CB_GETCURSEL,0,0);
+    if(i==CB_ERR||size_t(i)>=s.model_candidates.size()){status(s,"Choose a geometry candidate first.");return;}
+    chosen=s.model_candidates[size_t(i)].model;
+  }
   if(!apply(s)) return;
   switch(id) {
     case import_id: {
@@ -216,6 +236,41 @@ void command(State &s,int id,int notification) {
         auto count=s.catalog->importTemplates(input);select(s,s.selected);
         status(s,"Imported "+std::to_string(count)+" new public package templates. No data sent.");
       }catch(const std::exception &e){status(s,std::string("Catalog import rejected: ")+e.what());}
+      break;
+    }
+    case import_models_id: {
+      if(!s.catalog){status(s,"Local catalog unavailable.");break;}
+      auto path=choose(s.window,false,L"Model inventory TSV\0*.tsv\0");
+      if(path.empty())break;
+      try {
+        std::ifstream input(path,std::ios::binary);
+        if(!input)throw std::runtime_error("Cannot open model inventory");
+        auto count=s.catalog->importModels(input);select(s,s.selected);
+        status(s,"Imported "+std::to_string(count)+" inventory rows. "+std::to_string(s.catalog->modelCount())+" local models indexed; measured models can match.");
+      }catch(const std::exception &e){status(s,std::string("Model import rejected: ")+e.what());}
+      break;
+    }
+    case choose_model_id: {
+      if(!chosen||s.selected==none)break;
+      const auto &m=*chosen;
+      if(std::none_of(s.model_candidates.begin(),s.model_candidates.end(),[&](const ModelCandidate &v){return v.model.path==m.path&&v.model.source==m.source;})){
+        status(s,"Evidence changed; review refreshed candidates.");break;
+      }
+      auto prompt=wide("Use this unverified model candidate?\r\n"+m.label+"\r\n"+m.manufacturer+" "+m.mpn+"\r\nSource: "+m.source+"\r\n"+m.path);
+      if(MessageBoxW(s.window,prompt.c_str(),L"Review model candidate",MB_YESNO|MB_ICONQUESTION)!=IDYES)break;
+      auto &c=s.project.components[s.selected];
+      const auto note=std::string("CAD candidate: ")+m.label+" | "+m.source+" | "+m.path;
+      // Keep the source association in the project/BOM without changing the project format.
+      const auto notes=c.notes.empty()?note:c.notes+"; "+note;
+      if(notes.size()>1024||m.kind.size()>1024||m.manufacturer.size()>1024||m.mpn.size()>1024){
+        status(s,"Candidate metadata exceeds current project field limits; enter details manually.");break;
+      }
+      c.notes=notes;
+      if(!m.kind.empty())c.kind=m.kind;
+      // Replace identity fields together: never retain a previous MPN with a new vendor.
+      c.manufacturer=m.manufacturer;c.mpn=m.mpn;c.verified=false;
+      s.dirty=true;list(s);select(s,s.selected);set(s.package,m.package);
+      status(s,"Candidate selected, not verified. Confirm against actual part evidence.");
       break;
     }
     case learn_id: {
@@ -284,7 +339,9 @@ void layout(State &s) {
   MoveWindow(s.verified,right,450,350,25,TRUE);MoveWindow(GetDlgItem(s.window,apply_id),right,480,350,28,TRUE);
   MoveWindow(GetDlgItem(s.window,package_id+1000),right,515,105,24,TRUE);MoveWindow(s.package,right+110,512,120,25,TRUE);
   MoveWindow(GetDlgItem(s.window,learn_id),right+235,512,115,25,TRUE);
-  MoveWindow(s.hint,right,545,350,115,TRUE);MoveWindow(s.status,10,std::max(0L,r.bottom-29),std::max(0L,r.right-20),25,TRUE);
+  MoveWindow(s.model_choice,right,545,235,180,TRUE);
+  MoveWindow(GetDlgItem(s.window,choose_model_id),right+240,545,110,25,TRUE);
+  MoveWindow(s.hint,right,578,350,90,TRUE);MoveWindow(s.status,10,std::max(0L,r.bottom-29),std::max(0L,r.right-20),25,TRUE);
   fit(s);InvalidateRect(s.window,nullptr,TRUE);
 }
 void paint(State &s) {
@@ -336,6 +393,7 @@ LRESULT CALLBACK wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         control(*s,L"STATIC",L"Known mm:",0,275,47,80,20);s->scale=control(*s,L"EDIT",L"10",scale_id,360,43,80,25,WS_BORDER|ES_AUTOHSCROLL);
         control(*s,L"BUTTON",L"Calibrate",cal_id,450,43,105,25);
         control(*s,L"BUTTON",L"Import catalog",import_catalog_id,565,43,125,25);
+        control(*s,L"BUTTON",L"Import models",import_models_id,700,43,125,25);
         control(*s,L"STATIC",L"Wheel: zoom | Right-drag: pan",0,700,47,250,22);
         s->list=control(*s,L"LISTBOX",L"",list_id,0,0,1,1,WS_BORDER|WS_VSCROLL|LBS_NOTIFY);
         const wchar_t *labels[]={L"Ref. designator",L"Type",L"Marking",L"Manufacturer",L"MPN",L"Notes"};
@@ -349,8 +407,10 @@ LRESULT CALLBACK wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         s->package=control(*s,L"EDIT",L"",package_id,0,0,1,1,WS_BORDER|ES_AUTOHSCROLL);
         if(s->package)SendMessageW(s->package,EM_SETLIMITTEXT,128,0);
         control(*s,L"BUTTON",L"Learn reference",learn_id,0,0,1,1);
+        s->model_choice=control(*s,L"COMBOBOX",L"",model_choice_id,0,0,1,1,CBS_DROPDOWNLIST|WS_VSCROLL);
+        control(*s,L"BUTTON",L"Use candidate",choose_model_id,0,0,1,1);
         s->hint=control(*s,L"STATIC",L"",0,0,0,1,1);s->status=control(*s,L"STATIC",L"",0,0,0,1,1);
-        if(!s->list||!s->scale||!s->side||!s->hint||!s->status||!s->verified||!s->package)return -1;
+        if(!s->list||!s->scale||!s->side||!s->hint||!s->status||!s->verified||!s->package||!s->model_choice)return -1;
         layout(*s);select(*s,none);status(*s,"ComponentFinder preview | Import a calibrated photo; calibrate for local package candidates.");return 0;
       }
       case WM_SIZE:layout(*s);return 0;

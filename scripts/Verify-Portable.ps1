@@ -78,7 +78,7 @@ foreach ($required in @(
     'KinectV2Viewer.exe', 'ComponentFinder.exe', 'Protonect.exe', 'freenect2.dll',
     'libusb-1.0.dll', 'turbojpeg.dll', 'glfw3.dll', 'sqlite3.dll',
     'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
-    'README.md', 'COMPONENT-FINDER.md', 'Verify-Portable.ps1', 'dependency-versions.txt', 'dependency-imports.txt',
+    'README.md', 'COMPONENT-FINDER.md', 'Verify-Portable.ps1', 'Index-ComponentModels.ps1', 'Start-ComponentFinder.ps1', 'dependency-versions.txt', 'dependency-imports.txt',
     'licenses/APACHE20', 'licenses/GPL2', 'licenses/CONTRIB', 'licenses/CREDITS.md',
     'licenses/vcpkg/libusb.txt', 'licenses/vcpkg/libjpeg-turbo.txt',
     'licenses/vcpkg/glfw3.txt', 'licenses/vcpkg/zstd.txt', 'licenses/vcpkg/sqlite3.txt'

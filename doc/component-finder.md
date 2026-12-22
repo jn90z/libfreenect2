@@ -49,3 +49,44 @@ Never infer hidden values or ratings solely from package appearance. The enginee
 ## Build and test
 
 The component-finder branch adds ComponentFinder.exe to the existing portable Windows workflow and a platform-independent model regression test. It uses Windows Imaging Component for image input and SQLite for the local catalog. Windows portable CI includes the SQLite DLL and notice; Linux and Windows test the catalog core. The fresh package verifier runs before the application creates its private database. The current UI smoke test only creates and destroys a native window; actual microscope/photo usability, image quality and real board detection remain pending.
+
+## CAD model inventory and operator candidate review
+
+The catalog now migrates existing private databases to schema 2 without removing learned samples. It indexes a model's original path, source, user-provided class/package, manufacturer/MPN and optional physical dimensions, height, pin pitch and count. It does not copy or redistribute the model. Only measured records enter geometric candidate search; unknown evidence is not treated as a confirmed match. The model path is displayed as provenance and is never automatically opened or executed.
+
+Use the scripts included in the portable build (no administrator access or installer required):
+
+```powershell
+.\Start-ComponentFinder.ps1 -Capture
+.\Index-ComponentModels.ps1 -Root 'C:\Program Files\DipTrace\models3d' -Source 'DipTrace local library' -OutputTsv 'C:\YourPrivateWorkspace\diptrace-models.tsv'
+```
+
+Replace the example paths with your installed model directory (see DipTrace's Pattern and Model Search options) and an existing private output folder. The launcher opens the existing Kinect viewer and ComponentFinder separately; start live capture in the viewer, save RGB snapshots and manually import them. It does not perform continuous board registration or fusion yet. The inventory script finds STEP/STP, STL, DXF, VRML, IGES, OBJ, PLY, 3MF and 3DS files by extension. For binary STL files known to be in millimeters and oriented Z-up, use the explicit `-MeasureBinaryStlMillimeters` flag to measure axis-aligned bounds. Other formats, ASCII STL and unmeasurable files are indexed without dimensions; they are not silently approximated. A reference model's full bounds can include pins and leads, so compare equivalent outlines when labeling observed parts.
+
+For STEP, DXF or other reference models enter confirmed dimensions from the CAD program or drawing in the inventory TSV (retain source and original paths). File names do not establish manufacturer or MPN. The exact columns are:
+
+```tsv
+label	kind	manufacturer	mpn	path	source	package	length_mm	width_mm	height_mm	pitch_mm	pins
+```
+
+Fields after label are optional except path and source. Unknown measurements remain blank. Dimensions are millimeters, length and width lie in the mounting plane, height is normal to it. Source metadata must be accurate and authorized for local use. Reimporting the same path/source preserves existing enriched fields when the new fields are blank; nonblank fields update existing values.
+
+1. Open **Import models** and select the TSV. Each model is retained in the private SQLite catalog; reindex only when needed.
+2. Calibrate an approximately orthographic photo and add a component box. Select a component to see up to 20 measured CAD candidates in its dropdown. Each linked calibrated view contributes; incompatible observations remove candidates. Ranking is a geometry-error estimate, not a calibrated probability. The prototype assumes comparable, axis-aligned bounds; angled or unreliable views may incorrectly eliminate the right model.
+3. Select a suggestion and click **Use candidate**. Review the source and path, then confirm. The component's candidate manufacturer/MPN and provenance notes update; it remains unverified. No auto-verification or automatic linking of duplicate parts occurs. The matcher supports height, pitch and pin-count evidence in its core; the current GUI only supplies planar observations.
+
+### Reference sources and permissions
+
+- [DipTrace model downloads](https://diptrace.com/download/libraries-and-3d-models/) / the operator's existing installed library. Do not redistribute DipTrace assets through this repository or app package. Confirm applicable usage terms before processing models beyond the intended CAD workflow.
+- [Component Search Engine](https://componentsearchengine.com/learn-more) allows registered users to download CAD models. Its [terms](https://componentsearchengine.com/TermsOfUse.html) restrict use and redistribution of service content. No bulk scraper, undocumented API, automatic external search, or mirrored archive is included. Seek permission for bulk ingestion and derived comparison descriptors; import authorized individual models locally.
+- Manufacturer mechanical drawings and authorized model libraries are preferable for exact connector pitch, terminal count and envelope dimensions. Keep original license/provenance records. Generic CAD geometry cannot alone establish brand identity.
+
+## Board-aware acquisition design (next implementation stages)
+
+The repository should ship the native acquisition/comparison engine, tests, scripts and empty schema, never the operator's library or board data. Private storage should eventually separate the reusable catalog, model assets, per-project observations, and derived scan data. Retain selected high-quality keyframes rather than every raw frame indefinitely. Existing K2REC capture can be used for offline repeatable regression; still scenes need new views or controlled board rotation for reconstruction. Add a USB macro camera for fine features.
+
+- Segment the board plane using robust plane estimation and identify the board boundary; convert depth to a board-local metric coordinate system. Preserve the top/bottom distinction and use known fiducials/scale to improve registration. Detect protrusions above the plane and fuse registered depth only where supported; avoid interpreting missing depth as empty space.
+- Obtain candidate component regions using height, texture, outlines, terminal patterns and local OCR. Persist one physical component identity per location, associate repeated views without duplicating BOM quantity, and retain separate locations for visually identical parts. Board material and solder joints are not automatically independent components.
+- Normalize CAD assets by confirmed units and mounting orientation; tessellate STEP/IGES with a local CAD kernel and extract 2D DXF outlines at known scale. Cache geometry descriptors, orthographic silhouettes, pin pitch, height and surface features. Use dimensions as a coarse index before scoring model shape against visible board-mounted geometry; compare only observable surfaces and account for occlusion.
+- Keep ranked candidates, supporting/contradicting observations, and operator corrections separate from verified exact identities. Group BOM rows by verified identity; unknown similar shapes remain tentative clusters. Allow engineers to split/merge physical observations, reject candidates and approve known reference models. Never infer unseen values or ratings.
+- Continuous acquisition should run on a bounded worker pipeline, updating the board map and BOM asynchronously. The UI should expose scan coverage, dropped frames, stale evidence and uncertainty. Validate with synthetic geometry and recorded real samples before claims of automatic accuracy.
