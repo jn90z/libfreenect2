@@ -18,11 +18,13 @@ struct FixtureProfile {
   Fixture fixture;
   double board_plane_offset_mm=0; // positive towards the observing camera
   std::vector<GaugeMarker> markers;
+  double roi_x_mm=0,roi_y_mm=0; // board ROI origin relative to gauge center
 };
 inline bool valid(const FixtureProfile &p){
   if(p.id.empty()||p.id.size()>64||!p.revision||p.revision>1000000000u||!valid(p.fixture)||
      !std::isfinite(p.board_plane_offset_mm)||std::abs(p.board_plane_offset_mm)>100||
-     p.markers.size()>64)return false;
+     !std::isfinite(p.roi_x_mm)||!std::isfinite(p.roi_y_mm)||
+     std::abs(p.roi_x_mm)>5000||std::abs(p.roi_y_mm)>5000||p.markers.size()>64)return false;
   for(char c:p.id)if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||
     (c>='0'&&c<='9')||c=='_'||c=='-'))return false;
   // No markers = manual-only gauge. Otherwise the first three marker centers
@@ -49,8 +51,9 @@ inline std::optional<AnchorTriplet> boardAnchors(const FixtureProfile &p,AnchorT
   if(!valid(p))return {};
   auto pose=estimatePose(p.fixture,a);
   if(!pose)return {};
-  const auto shift=pose->z_axis*(-p.board_plane_offset_mm/1000);
-  // Vec3 subtraction is used with negative shift to move toward camera.
+  const auto shift=pose->z_axis*(-p.board_plane_offset_mm/1000)-
+    pose->x_axis*(p.roi_x_mm/1000)-pose->y_axis*(p.roi_y_mm/1000);
+  // Translate the gauge origin to the board ROI without changing scale or axes.
   a.origin=a.origin-shift;a.x_marker=a.x_marker-shift;a.y_marker=a.y_marker-shift;
   if(!estimatePose(p.fixture,a))return {};
   return a;

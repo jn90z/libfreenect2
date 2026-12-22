@@ -100,3 +100,10 @@ The portable package now includes `ComponentFinderScan.exe`: an offline native t
 The viewer adapts only its visible point-cloud sampling stride under sustained load, preserving full retained measurement data. Run `ComponentFinderScan.exe --hardware` or `Start-ComponentFinder.ps1 -Hardware` to inventory local CPU and Windows graphics adapters. Offline scan sessions support `--max-voxels N` and generate `performance.csv` timing diagnostics. Actual scan registration still uses CPU; an optional experimental OpenCL capture build can be requested in GitHub Actions, not yet a GPU reconstruction backend. Refer to the engineering roadmap for setup and performance acceptance targets.
 
 Reusable local `CFFIXTURE 1` files and `CFSCAN 2` manifests preserve measured fixture geometry and board-plane offset. Each completed profile-based scan saves the exact profile snapshot beside its coverage and geometry outputs. Optional `--prefetch` (PowerShell `-Prefetch`) overlaps one file decode with CPU registration; serial is the default. See the [engineering roadmap](component-finder-architecture.md#reusable-measured-fixture-profiles-cfscan-2) for the file formats.
+
+CFFIXTURE 2 supports an independent scanning ROI offset from the fixture gauge.
+CFSCAN 3 replays externally identified 3D marker observations, estimates
+rigid poses, assigns viewpoint IDs and records acquisition/loss/reacquisition
+in `pose_events.csv`. It rejects frames without a reliable pose instead of
+reusing stale alignment. This is a geometry-only freehand tracking foundation,
+not yet live marker detection. See the [engineering architecture](component-finder-architecture.md#freehand-registration-foundation-cffixture-2--cfscan-3).

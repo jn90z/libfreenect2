@@ -1,7 +1,7 @@
 #pragma once
 // Bounded adapters for the existing KinectV2Viewer PLY format and a small,
 // versioned local scan manifest. No camera or Open3D dependency in the core.
-#include "fixture_profile.h"
+#include "pose_tracking.h"
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -58,10 +58,12 @@ inline bool readFixtureFields(std::istream &s,Fixture &f){
       f.baseline_tolerance_mm>>f.below_mm>>f.above_mm>>f.voxel_mm>>f.min_views>>f.coverage_target)&&valid(f);
 }
 inline FixtureProfile readFixtureProfile(std::istream &in){
-  if(line(in,100)!="CFFIXTURE 1")throw std::runtime_error("Unsupported fixture profile");
+  const auto version=line(in,100);
+  if(version!="CFFIXTURE 1"&&version!="CFFIXTURE 2")throw std::runtime_error("Unsupported fixture profile");
   FixtureProfile p;std::string extra;
   std::istringstream identity(line(in,256));identity.imbue(std::locale::classic());
-  if(!(identity>>p.id>>p.revision>>p.board_plane_offset_mm)||(identity>>extra))
+  if(!(identity>>p.id>>p.revision>>p.board_plane_offset_mm)||
+     (version=="CFFIXTURE 2"&&!(identity>>p.roi_x_mm>>p.roi_y_mm))||(identity>>extra))
     throw std::runtime_error("Invalid fixture identity");
   std::istringstream fields(line(in,1024));fields.imbue(std::locale::classic());
   if(!readFixtureFields(fields,p.fixture)||(fields>>extra))throw std::runtime_error("Invalid fixture dimensions");
@@ -81,7 +83,7 @@ inline bool writeFixtureProfile(std::ostream &out,const FixtureProfile &p){
   if(!valid(p))return false;
   const auto &f=p.fixture;
   out.imbue(std::locale::classic());out<<std::setprecision(std::numeric_limits<double>::max_digits10);
-  out<<"CFFIXTURE 1\n"<<p.id<<' '<<p.revision<<' '<<p.board_plane_offset_mm<<'\n'
+  out<<"CFFIXTURE 2\n"<<p.id<<' '<<p.revision<<' '<<p.board_plane_offset_mm<<' '<<p.roi_x_mm<<' '<<p.roi_y_mm<<'\n'
      <<f.width_mm<<' '<<f.height_mm<<' '<<f.cell_mm<<' '<<f.baseline_x_mm<<' '<<f.baseline_y_mm<<' '
      <<f.baseline_tolerance_mm<<' '<<f.below_mm<<' '<<f.above_mm<<' '<<f.voxel_mm<<' '<<f.min_views<<' '
      <<f.coverage_target<<'\n'<<p.markers.size()<<'\n';
@@ -89,10 +91,12 @@ inline bool writeFixtureProfile(std::ostream &out,const FixtureProfile &p){
   return bool(out);
 }
 struct FrameInput { std::filesystem::path path; unsigned view_id; AnchorTriplet anchors; };
-struct Manifest { Fixture fixture; std::string side;std::vector<FrameInput> frames;std::optional<FixtureProfile> profile; };
+struct PoseEvent { size_t input_index,marker_count;TrackingResult result; };
+struct Manifest { Fixture fixture; std::string side;std::vector<FrameInput> frames;
+  std::optional<FixtureProfile> profile;std::vector<PoseEvent> pose_events; };
 inline Manifest readManifest(std::istream &in,const std::filesystem::path &base={}){
   const auto version=line(in,100);
-  if(version!="CFSCAN 1"&&version!="CFSCAN 2")throw std::runtime_error("Unsupported scan manifest");
+  if(version!="CFSCAN 1"&&version!="CFSCAN 2"&&version!="CFSCAN 3")throw std::runtime_error("Unsupported scan manifest");
   Manifest m;
   {
     std::istringstream s(line(in,16384));s.imbue(std::locale::classic());std::string extra;
@@ -108,28 +112,64 @@ inline Manifest readManifest(std::istream &in,const std::filesystem::path &base=
       m.profile=readFixtureProfile(profile);m.fixture=m.profile->fixture;
     }
   }
-  // Each line is a local file, a stable view ID, and three measured camera-space
+  std::optional<PoseTracker> tracker;
+  if(version=="CFSCAN 3")tracker.emplace(*m.profile);
+  size_t input_index=0;
+  // Legacy rows contain a local file, a stable view ID, and three measured camera-space
   // anchor positions. Separate manifests for opposite faces prevent accidental
   // top/bottom duplication before board registration support is available.
   while(in.peek()!=std::char_traits<char>::eof()){
     auto row=line(in,16384,true);
     if(row.empty()||row.front()=='#')continue;
-    if(m.frames.size()>=256)throw std::runtime_error("Frame count limit");
+    if(input_index>=256)throw std::runtime_error("Frame count limit");
     std::istringstream s(row);s.imbue(std::locale::classic());
     std::string path,extra;FrameInput f{};auto &a=f.anchors;
-    if(!(s>>std::quoted(path)>>f.view_id>>a.origin.x>>a.origin.y>>a.origin.z>>
-         a.x_marker.x>>a.x_marker.y>>a.x_marker.z>>a.y_marker.x>>a.y_marker.y>>a.y_marker.z)||
-       (s>>extra)||path.empty()||path.find('\0')!=std::string::npos||f.view_id>=64||!estimatePose(m.fixture,a))
-      throw std::runtime_error("Invalid frame manifest row or fixture pose");
-    if(m.profile){
-      auto adjusted=boardAnchors(*m.profile,a);
-      if(!adjusted)throw std::runtime_error("Invalid board plane offset for measured pose");
-      a=*adjusted;
+    ++input_index;
+    if(!(s>>std::quoted(path))||path.empty()||path.find('\0')!=std::string::npos)
+      throw std::runtime_error("Invalid frame path");
+    if(tracker){
+      size_t count=0;
+      if(!(s>>count)||count>64)throw std::runtime_error("Invalid marker observation count");
+      std::vector<MarkerObservation> observations;observations.reserve(count);
+      for(size_t i=0;i<count;++i){
+        MarkerObservation o{};
+        if(!(s>>o.id>>o.camera_m.x>>o.camera_m.y>>o.camera_m.z))
+          throw std::runtime_error("Malformed marker observation");
+        observations.push_back(o);
+      }
+      if(s>>extra)throw std::runtime_error("Unexpected marker observation fields");
+      auto result=tracker->update(observations);
+      m.pose_events.push_back({input_index,count,result});
+      // Tracking loss is explicit evidence, not an invented pose. No file
+      // decode or integration for a pose-rejected input.
+      if(!result.pose)continue;
+      a=result.pose->anchors;f.view_id=result.view_id;
+    }else{
+      if(!(s>>f.view_id>>a.origin.x>>a.origin.y>>a.origin.z>>
+           a.x_marker.x>>a.x_marker.y>>a.x_marker.z>>a.y_marker.x>>a.y_marker.y>>a.y_marker.z)||
+         (s>>extra)||f.view_id>=64||!estimatePose(m.fixture,a))
+        throw std::runtime_error("Invalid frame manifest row or fixture pose");
+      if(m.profile){
+        auto adjusted=boardAnchors(*m.profile,a);
+        if(!adjusted)throw std::runtime_error("Invalid board plane offset for measured pose");
+        a=*adjusted;
+      }
     }
     f.path=std::filesystem::u8path(path);m.frames.push_back(std::move(f));
   }
   if(in.bad()||m.frames.empty())throw std::runtime_error("No usable frame inputs");
   return m;
+}
+inline bool writePoseEvents(std::ostream &out,const Manifest &m){
+  out.imbue(std::locale::classic());out<<std::setprecision(8);
+  out<<"input_index,marker_count,state,view_id,rms_mm,max_error_mm\n";
+  for(const auto &e:m.pose_events){
+    out<<e.input_index<<','<<e.marker_count<<','<<trackingName(e.result.state)<<',';
+    if(e.result.pose)out<<e.result.view_id<<','<<e.result.pose->rms_mm<<','<<e.result.pose->max_error_mm;
+    else out<<",,";
+    out<<'\n';
+  }
+  return bool(out);
 }
 inline bool writeCoverageCsv(std::ostream &out,const Session &s){
   out.imbue(std::locale::classic());out<<std::setprecision(8);
@@ -194,7 +234,8 @@ inline bool writeSummary(std::ostream &out,const Session &s,const std::string &s
      <<",\n  \"cloud_limit_reached\": "<<s.cloudLimited()
      ;
   if(profile)out<<",\n  \"fixture_id\": \""<<profile->id<<"\",\n  \"fixture_revision\": "<<profile->revision
-    <<",\n  \"board_plane_offset_mm\": "<<profile->board_plane_offset_mm;
+    <<",\n  \"board_plane_offset_mm\": "<<profile->board_plane_offset_mm
+    <<",\n  \"roi_x_mm\": "<<profile->roi_x_mm<<",\n  \"roi_y_mm\": "<<profile->roi_y_mm;
   out<<",\n  \"geometry_complete\": false,\n  \"bom_complete\": false\n}\n";
   return bool(out);
 }

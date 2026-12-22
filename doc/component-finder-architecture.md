@@ -57,7 +57,8 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [ ] Add capture interface with typed timestamps, intrinsics, distortion, source frame identity, registration status, immutable frame buffers and replay source; retain existing Kinect code.
 - [ ] Attach direct RGB/depth capture worker to ComponentFinder rather than invoking separate viewer. Bound queues, report frame drops and allow cancellation.
 - [ ] Add project-local scan session manifest, keyframe store and resume support; keep per-project media separate from learned SQLite catalog.
-- [ ] Automatically derive viewpoint bins from measured camera pose and direction, quality-gate repeated views; distinguish coverage, observed geometry and uncertainty.
+- [x] Derive coarse session viewpoint IDs from fitted marker poses and apply residual/degeneracy checks; report tracking loss and reacquisition during replay.
+- [ ] Add per-surface viewing direction, uncertainty and live relocalization from synchronized images; coarse global viewpoint IDs are not proof of independent per-cell geometry.
 - [ ] Gate: live and replay paths produce equivalent processing from the same calibrated frames; invalid poses cannot update coverage.
 
 ### P2 — reconstruction and guided scanning
@@ -196,7 +197,7 @@ top "bench-a.cffixture"
 "view-a.ply" 0 0 0 1 .1 0 1 0 -.1 1
 ```
 
-The profile path is relative to the manifest, or absolute. Frame rows retain
+The profile path is relative to the manifest, or absolute. CFFIXTURE 1 remains readable; CFFIXTURE 2 adds independent ROI origin offsets (see below). Frame rows retain
 the same format, but anchors refer to the measured **gauge plane** rather than
 the PCB surface. The rigid plane normal shifts all three anchors toward the
 board by the measured offset, without changing depth scale. This assumes
@@ -219,3 +220,57 @@ are per-stage elapsed times, not additive wall time when overlap is enabled.
 This is not yet the live capture mailbox, renderer or GPU reconstruction
 scheduler. A later live pipeline needs separate bounded lossy preview and
 non-lossy evidence queues, explicit cancellation, and measured resource caps.
+
+### Freehand registration foundation (CFFIXTURE 2 / CFSCAN 3)
+
+CFFIXTURE 2 adds two numbers to the identity row, after board-plane offset:
+`roi_x_mm roi_y_mm`. These locate the lower-left ROI corner independently
+of the gauge origin, using signed millimeters in the gauge frame. Old profiles
+default both to zero. This lets the gauge stay outside the actual board area,
+e.g. markers fixed to a frame around a scanning mat. All new snapshots use
+version 2. Revise the profile whenever physically measured geometry changes.
+
+CFSCAN 3 is for **identified, measured 3D marker centers**, not raw camera images:
+
+```text
+CFSCAN 3
+top "bench-a.cffixture"
+"view-a.ply" 3 10 0 0 1 11 .1 0 1 12 0 -.1 1
+"tracking-lost.ply" 0
+"view-b.ply" 3 10 .6 0 1 11 .7 0 1 12 .6 -.1 1
+```
+
+Each row contains PLY path, number of observations, then repeated marker
+ID, X, Y, Z in depth-camera meters. The XYZ must come from the same
+camera coordinate frame and exposure as the PLY. Up to 64 markers may
+be supplied; absent markers are omitted, not assigned zero positions.
+A valid marker layout is mandatory. A future OpenCV/depth registration
+adapter will produce these inputs from synchronized imagery; this replay
+format presently requires an external source of measured correspondences.
+
+The engine fits a rigid frame to all known versus measured centers using
+planar orthogonal Procrustes (3x2 polar factor), with no metric rescaling.
+It rejects unknown/duplicate IDs, poor spatial span, reflected orientation,
+inconsistent dimensions or residuals. Maximum residual must not exceed the
+fixture baseline tolerance, and RMS must not exceed 75% of that tolerance.
+The tolerance is a physical measurement gate, not an estimate of absolute
+accuracy; validate actual thresholds against physical ground truth. An invalid
+observation set never reuses the previous pose. Malformed row syntax fails
+the manifest; a syntactically valid but unreliable pose is explicitly skipped
+without reading its PLY. At least one valid pose and usable ROI are required.
+
+Tracking state is acquired, tracking, lost, reacquired or unavailable.
+Reacquisition is absolute from the fixed gauge, not SLAM/ICP or motion
+prediction. A session assigns distinct viewpoint IDs greedily from the
+camera position relative to the ROI center: directions within 20 degrees of
+an existing direction reuse its ID, including zoom along the same ray. At the
+64-ID cap it conservatively reuses the nearest ID. This is a coarse global
+coverage heuristic, not proof of independent viewpoints at every surface point.
+
+`pose_events.csv` records every input row's one-based index, marker count,
+tracking state, view ID and fit residuals when accepted. Rejected rows have
+blank fit fields. Coverage and geometry only use accepted rows. File decoding
+errors for accepted poses are still fatal and no output is created. Serial and
+prefetched replay preserve input order. The native tracking core is reusable
+for live acquisition, but real-time detector, camera intrinsics, synchronized
+RGB/depth registration, temporal tracking, SLAM and GPU fusion remain TODOs.

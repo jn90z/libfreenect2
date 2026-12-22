@@ -33,6 +33,8 @@ int run(const std::vector<std::filesystem::path> &args){
     std::ifstream config(args[0],std::ios::binary);
     if(!config)throw std::runtime_error("Cannot read scan manifest");
     auto manifest=readManifest(config,args[0].parent_path());Session session(manifest.fixture,budget);
+    for(const auto &event:manifest.pose_events)
+      if(!event.result.pose)std::cout<<"Input "<<event.input_index<<": pose "<<trackingName(event.result.state)<<"; not integrated.\n";
     struct DecodedFrame { std::filesystem::path path;std::vector<Sample> points;double read_ms; };
     const auto decode=[&](size_t i){
       const auto &f=manifest.frames.at(i);
@@ -74,6 +76,7 @@ int run(const std::vector<std::filesystem::path> &args){
     write("coverage.bmp",[&](auto &out){return writeCoverageBmp(out,session);});
     write("registered.ply",[&](auto &out){return writeRegisteredPly(out,session);});
     write("performance.csv",[&](auto &out){out<<performance.str();return bool(out);});
+    if(!manifest.pose_events.empty())write("pose_events.csv",[&](auto &out){return writePoseEvents(out,manifest);});
     if(manifest.profile)write("fixture.cffixture",[&](auto &out){return writeFixtureProfile(out,*manifest.profile);});
     // Summary last: its presence means the prior output writes succeeded.
     write("summary.json",[&](auto &out){return writeSummary(out,session,manifest.side,manifest.profile?&*manifest.profile:nullptr);});
