@@ -117,5 +117,17 @@ folder; an incomplete bundle without its final completion marker is not usable.
 This is the preferred recorded-frame input for the optional OpenCV 4.6.0
 `ComponentFinderObserve` source-build target, which detects printed
 DICT_4X4_1000 marker IDs and emits a CFSCAN 3 row. The observer is not bundled
-in the standard portable ZIP; CI and hardware validation are pending.
+in the standard portable ZIP; Linux detector CI passed; physical camera testing remains pending.
 See [camera profiles and bundle format](component-finder-architecture.md#camera-profiles-and-synchronized-frame-bundles-phase-2).
+
+### Experimental continuous scan (optional source build)
+
+`ComponentFinderLive bench.cffixture new-result-folder --seconds 60 --hz 5`
+opens Kinect directly when the optional OpenCV build is enabled. Keep the
+board stationary and move the camera so measured fiducials are visible.
+Ctrl+C stops and saves observed coverage/cloud and `live_frames.csv` /
+`live_stats.json`. Missing tracking never updates the geometry; a full
+pending slot may drop an unprocessed candidate and reports the drop.
+The standard Windows preview does not yet ship the optional live CLI.
+Device/hardware performance and the final interactive GUI are still pending.
+See the [continuous acquisition design](component-finder-architecture.md#continuous-registered-frame-acquisition-worker-phase-2).

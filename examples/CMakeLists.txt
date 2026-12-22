@@ -111,6 +111,14 @@ if(COMPONENT_FINDER_OPENCV)
   if(MINGW)
     target_link_options(ComponentFinderObserve PRIVATE -municode)
   endif()
+  add_executable(ComponentFinderLive component_finder/ComponentFinderLive.cpp
+    component_finder/live_scan.h)
+  target_compile_features(ComponentFinderLive PRIVATE cxx_std_17)
+  target_include_directories(ComponentFinderLive PRIVATE ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(ComponentFinderLive PRIVATE ${OpenCV_LIBS} ${freenect2_LIBRARIES} Threads::Threads)
+  if(MINGW)
+    target_link_options(ComponentFinderLive PRIVATE -municode)
+  endif()
   # No install rule until Windows dependency and notice packaging is validated.
 endif()
 

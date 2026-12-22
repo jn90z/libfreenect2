@@ -7,7 +7,7 @@ Maintainer: Joseph Niksa. This branch is a PCB reverse-engineering application; 
 | Layer | Responsibility | Implementation now |
 | --- | --- | --- |
 | Acquisition | Timestamped color, IR and metric depth; ownership and lifetime | Existing libfreenect2 + KinectV2Viewer, PLY snapshots and recording/replay |
-| Calibration | Intrinsics, distortion, fixture fiducials and per-frame pose | Versioned depth-camera profiles and synchronized viewer bundles; geometry-only pose tracking; opt-in offline OpenCV detector, CI validation pending |
+| Calibration | Intrinsics, distortion, fixture fiducials and per-frame pose | Versioned depth-camera profiles and synchronized viewer bundles; geometry-only pose tracking; opt-in offline OpenCV detector verified in Linux CI; experimental direct live CLI pending physical validation |
 | Registered scan | Bounded frame processing, coverage and observed geometry | Native C++17 scan session and CLI |
 | Reconstruction | Robust tracking, volumetric fusion, mesh and visibility | Planned Open3D adapter; existing registered cloud is NOT fused mesh |
 | PCB interpretation | Board plane, outlines, component instances, silkscreen association | Manual image observations; automated segmentation planned |
@@ -53,13 +53,16 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [ ] Validate physical stencil-frame surface flatness and known marker spacing; record board-plane offsets.
 
 ### P1 — calibrated acquisition and persistent session
-- [ ] Verify new opt-in OpenCV 4.6.0 ArUco detector and synthetic detector-to-pose test; add ChArUco calibration, dictionary metadata and live/image reprojection checks.
+- [x] Implement opt-in OpenCV 4.6.0 ArUco detector and pass Linux synthetic detector-to-pose test.
+- [ ] Add ChArUco calibration, dictionary metadata and live/image reprojection checks.
 - [x] Define durable fixture geometry profiles: measured ROI/baselines, optional aligned marker IDs and dimensions, board-plane offset, profile ID/revision and output snapshot.
 - [x] Add persistent rectified-depth camera profiles (intrinsics, raw lens distortion provenance, sensor identity, calibration date/version and pixel-center convention). Unknown factory calibration date and legacy replay serial are explicit.
-- [x] Export same-retained-frame viewer bundles and test rectified pixel-to-metric pose input conversion without OpenCV. Windows export and detector CI are pending.
+- [x] Export same-retained-frame viewer bundles and test rectified pixel-to-metric pose input conversion without OpenCV. Windows build and Linux detector CI passed; physical export accuracy remains pending.
 - [ ] Measure the actual 29 x 59 inch fixture usable ROI and validate detector residuals, accuracy and viewing distance.
-- [ ] Add capture interface with typed timestamps, intrinsics, distortion, source frame identity, registration status, immutable frame buffers and replay source; retain existing Kinect code.
-- [ ] Attach direct RGB/depth capture worker to ComponentFinder rather than invoking separate viewer. Bound queues, report frame drops and allow cancellation.
+- [x] Add immutable registered-frame input, monotonic host/session identity, raw device timestamps and sequence numbers, fixed per-session camera profile and tracking state.
+- [ ] Add replay source through the same interface and prove equivalent processing.
+- [x] Implement experimental direct Kinect CLI and locally test bounded latest-candidate worker with superseded frames and graceful stop. New CLI CI/hardware pending.
+- [ ] Attach worker to ComponentFinder GUI, separate durable keyframe evidence and track complete source sequence gaps/health.
 - [ ] Add project-local scan session manifest, keyframe store and resume support; keep per-project media separate from learned SQLite catalog.
 - [x] Derive coarse session viewpoint IDs from fitted marker poses and apply residual/degeneracy checks; report tracking loss and reacquisition during replay.
 - [ ] Add per-surface viewing direction, uncertainty and live relocalization from synchronized images; coarse global viewpoint IDs are not proof of independent per-cell geometry.
@@ -349,4 +352,66 @@ row remains explicit; the scan engine skips it rather than using stale pose.
 The optional observer is an offline single-frame adapter, not the live
 tracking scheduler, ChArUco calibration optimizer, RGB-D odometry or fusion
 engine. Local dependency-free camera/decoder/marker conversion tests passed;
-OpenCV compilation and synthetic detection still require CI verification.
+OpenCV compilation and synthetic detection passed Linux CI on d02f11d; physical data validation remains pending.
+
+### Continuous registered-frame acquisition worker (Phase 2)
+
+With the optional OpenCV 4.6.0 build enabled, the new
+`ComponentFinderLive` source-build target opens a powered Kinect v2
+directly through libfreenect2. It does not invoke KinectV2Viewer or require
+Protonect. The original standard Windows portable ZIP remains dependency-light;
+the optional CLI is not installed until OpenCV Windows dependencies/notices
+are verified. The CLI is not the final GUI or a volumetric reconstruction.
+
+```text
+ComponentFinderLive bench.cffixture new-result-folder --seconds 60 --hz 5 --side top
+```
+
+The measured fixture must have at least three DICT_4X4_1000 markers. A single
+Kinect can be selected automatically; with multiple devices specify
+`--serial ID`. Default CPU depth; `--backend cl|clkde|cuda|cudakde` requests a
+compiled optional backend with CPU fallback if initialization fails.
+No automatic device-loss recovery is claimed. Defaults: 60 seconds, max five
+analysis candidates per second, max one million retained voxels. Limits:
+1–600 seconds, 1–10 candidates/s, 1–1,000,000 voxels. Ctrl+C requests a
+graceful stop; an approximately five-second valid-frame timeout stops
+capture and exports any existing geometry with explicit timeout and nonzero
+exit. Device open/worker errors are failures; no successful summary is emitted
+for a worker exception. No output overwrites.
+
+**Ownership and resources.** Driver listener uses one pending set. Capture
+producer consumes frame groups, validates format/status, rate limits
+registration and copies only registered RGB and undistorted depth from a
+single group into an owned frame. It reuses registration/filter scratch
+buffers. Each group includes monotonic received index and host elapsed
+microseconds plus raw color/depth sequence/timestamp ticks; grouping is
+not proof of exact sensor exposure synchronization. Camera identity and
+calibration are fixed for the session. The analysis worker has one immutable
+pending candidate and one in-flight candidate; a newer candidate can
+supersede the pending one before analysis. Counters distinguish rate
+skipped, invalid, superseded, processed, pose rejected and integrated frames.
+Received counters count groups delivered to this CLI, not all raw device
+frames; source-level sequence gaps remain a separate TODO. The producer
+never blocks waiting for analysis. Only the worker mutates PoseTracker and
+Session; it constructs full metric samples after the detector accepts a
+fresh pose, using the driver's half-pixel float projection convention.
+No stale pose is reused, including after dropped candidates. A graceful stop
+drains the pending candidate and joins; destructor cancellation discards
+pending work and joins in-flight analysis. The immutable frame interface and
+fake detector tests are dependency-free.
+
+**Outputs.** `camera.cfcamera`, `fixture.cffixture`, `coverage.csv`,
+`coverage.bmp`, `registered.ply`, `live_frames.csv` (processed-frame
+identity, pose state/residuals and timing), `live_stats.json` (stop reason,
+actual backend, received/skip/drop/reject/integration counters), and
+`summary.json` written last. A no-geometry run returns nonzero with
+diagnostics. All outputs remain local. The cap of 6000 submissions bounds
+telemetry history; retained geometry and coverage already have explicit
+caps. The prototype does not retain individual candidate frame media, has
+no separate durable evidence queue, does not resume, and cannot certify
+surface/BOM completion. Live and recorded data parity, source sequence
+health, actual CPU/GPU performance, physical pose stability, and Windows
+observer/live packaging remain open. Local synthetic worker regression
+tests cover pose loss/recovery, repeated/out-of-order identities, bounded
+queue supersession, draining and injected detector failure; new CLI
+compilation and help smoke test are enabled in Linux CI.

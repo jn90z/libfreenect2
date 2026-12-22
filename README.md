@@ -8,27 +8,25 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 
 ## Current development checkpoint
 
-**Last change:** Added versioned rectified-depth camera profiles, synchronized viewer frame bundles and a depth-gated pixel-to-metric marker adapter. Added an opt-in OpenCV 4.6.0 ArUco observer and Linux synthetic detector-to-pose CI test; OpenCV is not installed in the local development environment and the new CI build has yet to be verified.
+**Last change:** Added a bounded native live scan worker and experimental `ComponentFinderLive` CLI. It opens Kinect directly, caps analysis candidate rate, integrates only newly validated poses and saves observed geometry and tracking telemetry on stop. Updated Linux optional-target build/smoke test and dependency-free worker regression tests. Live hardware and new CI are pending; the standard Windows package still excludes OpenCV-based tools.
 
-**Last verified code baseline:** [`82872c3`](https://github.com/jn90z/libfreenect2/commit/82872c328a3e76528b5fe70b4462dc6c9ee2e6f2) — geometry-only multi-marker freehand pose fitting, tracking loss/reacquisition, automatic coarse viewpoint classification, independent fixture/ROI coordinates and replay telemetry.
+**Last verified code baseline:** [`d02f11d`](https://github.com/jn90z/libfreenect2/commit/d02f11d7d74adca78e245f6aa92aa4143cc0d65b) — factory camera profiles, same-retained-frame bundles and optional ArUco detector; Windows and Linux CI passed, including Linux synthetic detector-to-pose self-test.
 
 | Validation | Status |
 | --- | --- |
-| Windows x64 CI | Passed |
-| Linux CI | Passed |
-| Native scan regression tests | Passed on verified baseline; updated camera/marker core tests passed locally |
-| Latest documentation-only baseline | Windows and Linux passed ([run](https://github.com/jn90z/libfreenect2/actions/runs/50972842866)) |
-| New viewer bundle export and optional OpenCV build | CI pending; physical testing pending |
-| Synthetic serial/prefetched CFSCAN 3 replay equivalence | Passed locally |
-| Live automatic marker detection and reconstruction | Not implemented |
+| Windows x64 CI (verified baseline) | Passed |
+| Linux CI / OpenCV 4.6.0 detector (verified baseline) | Passed |
+| Native scan and live worker regression tests (current code) | Passed locally with C++17, optimized build and strict warnings |
+| New native live CLI build | CI pending; hardware testing pending |
+| Synthetic serial/prefetched CFSCAN 3 replay equivalence | Passed previously |
 | Physical Kinect, macro camera and fixture accuracy testing | Pending |
 | Laptop GPU and sustained resource benchmarking | Pending |
 
-[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/50971856352) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/50971856352/artifacts/17511107775) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
+[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/50973984397) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/50973984397/artifacts/17512765309) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
 
-The verified Actions artifact was 2,788,803 bytes (~2.66 MiB compressed, not the installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
+The verified Actions artifact was 2,800,413 bytes (~2.67 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
 
-**Next implementation target:** Phase 2 — verify the optional OpenCV detector and synchronized frame bundle on CI and hardware, validate printed fixture marker size/distance and calibration residuals, then connect a bounded native live capture worker. The optional detector operates on recorded bundles only; live tracking and ChArUco calibration remain open.
+**Next implementation target:** Validate the optional live CLI build, then add sensor-free replay through the same bounded analysis interface, persistent non-lossy keyframes and calibrated physical fixture testing. Connect the eventual worker to the native ComponentFinder GUI for interactive tracking/coverage. Do not confuse the current CLI with a shipping live GUI or volumetric fusion.
 
 ## Development roadmap and TODOs
 
@@ -64,13 +62,17 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [x] Define durable rectified-depth camera profiles: sensor identity, image dimensions, intrinsics, raw distortion provenance, pixel-center convention and calibration revision/date (factory date and legacy replay serial may be unknown).
 - [x] Add same-retained-frame bundle export: registered color BMP, undistorted depth PFM, PLY, factory camera profile and completion marker (native Windows build/hardware validation pending).
 - [x] Implement and locally regression-test rectified marker-pixel to metric 3D center conversion, rejecting missing, discontinuous or poorly supported depth.
-- [ ] Verify new optional OpenCV 4.6.0 ArUco observer and synthetic CI test; initial dictionary is explicitly DICT_4X4_1000. Add ChArUco calibration and dictionary metadata/configuration when validated.
+- [x] Implement optional pinned OpenCV 4.6.0 ArUco observer and pass Linux synthetic detector-to-pose CI; initial dictionary is DICT_4X4_1000.
+- [ ] Add ChArUco calibration and dictionary metadata/configuration; physically validate detector recognition.
 - [ ] Physically validate synchronized registered-color/depth detections as metric correspondences, including perspective, range, glare and reprojection checks; extend to calibrated color/macro pose with correct extrinsics.
 - [ ] Prove the detector-to-pose path with synthetic/recorded fixtures, including partial visibility, glare, oblique views, missing markers and wrong correspondence.
-- [ ] Implement a native capture/replay interface with immutable frame buffers, timestamps, source IDs, calibration version and registration status.
-- [ ] Connect live Kinect capture directly to ComponentFinder; allow freehand movement, changing distance and orientation without a fixed camera.
+- [x] Implement a native bounded registered-frame analysis interface: owned immutable input, monotonic session identity, host and device timestamps, fixed sensor/calibration profile, gated tracking state and telemetry.
+- [ ] Connect recorded bundle/keyframe replay to the same live analysis interface and prove equivalent processing.
+- [x] Implement experimental direct Kinect capture CLI, no separate viewer process; rate-limited registration, optional compiled depth backend with CPU fallback, Ctrl+C/duration stop and local export (new CI and physical capture pending).
+- [ ] Integrate native live acquisition/coverage controls into ComponentFinder GUI; validate freehand movement, distance and orientation with physical fixture.
 - [ ] Connect calibrated macro/USB camera and still-image sources; distinguish their measurement resolution and camera transforms.
-- [ ] Add bounded acquisition queues, cancellation, frame-drop counters and independent preview/evidence handling.
+- [x] Implement and locally test single-pending-candidate acquisition queue, superseded frame accounting, graceful drain and worker failure propagation.
+- [ ] Implement separate non-lossy explicit evidence/keyframe storage, cancellable GUI controls and comprehensive source drop/sequence-gap reporting.
 - [ ] Add project-local keyframe storage, resumable scan state and recovery/checkpointing.
 - [ ] Add tracking continuity, live relocalization and per-surface viewing/uncertainty tracking; evaluate existing RGB-D odometry/ICP rather than reinventing SLAM.
 - [ ] **Acceptance gate:** Same calibrated recorded frames and live path yield equivalent registration; tracking loss never changes the retained model.
@@ -157,7 +159,7 @@ Examples (run in the extracted folder; paths are placeholders):
 .\Index-ComponentModels.ps1 -Root 'C:\Program Files\DipTrace\models3d' -Source 'DipTrace local library' -OutputTsv 'C:\PrivateScans\diptrace-models.tsv'
 ```
 
-The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. Live reconstruction is not implemented. CLI outputs are observed registered points and planar coverage, not a watertight model or a completed BOM.
+The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. The optional ComponentFinderLive captures directly and integrates a bounded observed cloud, not a fused reconstruction; its CLI build and physical testing are pending. CLI outputs are observed registered points and planar coverage, not a watertight model or a completed BOM.
 
 The Windows package bundles user-mode dependencies, not Windows system USB drivers. There is no required runtime downloader, installer, Kinect SDK, Python or development toolchain. Driver setup can require administrator access. See [portable and driver setup](PORTABLE.md).
 
@@ -183,6 +185,7 @@ Before resuming:
 | `examples/component_finder/fixture_profile.h`, `pose_tracking.h` | Persistent gauge/ROI and rigid multi-marker pose tracking |
 | `examples/component_finder/camera_profile.h`, `camera_io.h`, `marker_observation.h` | Versioned camera calibration, strict bundle decoders and depth-gated pixel-to-metric conversion |
 | `examples/component_finder/ComponentFinderObserve.cpp`, `aruco_observer.h` | Optional pinned OpenCV offline detector; emits CFSCAN 3 rows |
+| `examples/component_finder/ComponentFinderLive.cpp`, `live_scan.h` | Optional direct Kinect CLI and bounded single-owner analysis worker |
 | `examples/component_finder/scan_session.h`, `scan_io.h` | Bounded registered cloud, planar coverage, manifests and evidence exports |
 | `examples/component_finder/ComponentFinderScan.cpp` | Offline scan CLI and hardware/performance diagnostics |
 | `tests/`, `.github/workflows/modern-build.yml` | Regression tests, portable build and CI |
