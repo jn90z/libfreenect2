@@ -37,7 +37,7 @@ $system = @(
     'powrprof.dll', 'psapi.dll', 'rpcrt4.dll', 'secur32.dll', 'setupapi.dll',
     'shcore.dll', 'shell32.dll', 'shlwapi.dll', 'ucrtbase.dll', 'user32.dll',
     'userenv.dll', 'uxtheme.dll', 'version.dll', 'winmm.dll', 'wintrust.dll',
-    'winusb.dll', 'ws2_32.dll'
+    'winusb.dll', 'windowscodecs.dll', 'ws2_32.dll'
 )
 $binaries = @(Get-ChildItem -LiteralPath $root -File -Recurse |
     Where-Object { $_.Extension -in @('.exe', '.dll') } | Sort-Object Name)

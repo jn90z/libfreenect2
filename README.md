@@ -1,3 +1,9 @@
+# ComponentFinder — PCB reverse-engineering development
+
+**Development branch:** `component-finder` · **Maintainer:** Joseph Niksa
+
+This branch develops an independent engineering inspection application for building preliminary BOMs from physical PCB samples. The initial ComponentFinder preview imports photographs, supports manual component boxes and evidence attachment, calibrated package hints, resistor marking hints, project persistence and CSV BOM export. Automatic detection, OCR, camera streaming and online lookup are upcoming work, not implemented in this preview. See [ComponentFinder workflow and roadmap](doc/component-finder.md). The original Kinect viewer remains available, and `master` is unchanged.
+
 # libfreenect2 — Kinect v2 Portable
 
 A modernized C++17 Kinect v2 driver and standalone native Windows viewer. This independently maintained fork of [OpenKinect/libfreenect2](https://github.com/OpenKinect/libfreenect2) supports Kinect v2 (Xbox One / Kinect for Windows v2), not Kinect v1.
