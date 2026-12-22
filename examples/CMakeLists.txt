@@ -85,8 +85,10 @@ TARGET_LINK_LIBRARIES(Protonect
 
 # The scan session executable uses only C++17 and the existing PLY format.
 # Keep it cross-platform and separate from the eventual optional reconstruction backend.
-add_executable(ComponentFinderScan component_finder/ComponentFinderScan.cpp component_finder/scan_session.h component_finder/scan_io.h component_finder/hardware_report.h)
+add_executable(ComponentFinderScan component_finder/ComponentFinderScan.cpp component_finder/scan_session.h component_finder/fixture_profile.h component_finder/scan_io.h component_finder/hardware_report.h)
 target_compile_features(ComponentFinderScan PRIVATE cxx_std_17)
+find_package(Threads REQUIRED)
+target_link_libraries(ComponentFinderScan PRIVATE Threads::Threads)
 if(WIN32)
   target_link_libraries(ComponentFinderScan PRIVATE dxgi)
 endif()

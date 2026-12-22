@@ -1,7 +1,7 @@
 #pragma once
 // Bounded adapters for the existing KinectV2Viewer PLY format and a small,
 // versioned local scan manifest. No camera or Open3D dependency in the core.
-#include "scan_session.h"
+#include "fixture_profile.h"
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -52,16 +52,61 @@ inline std::vector<Sample> readViewerPly(std::istream &in){
   if(in.peek()!=std::char_traits<char>::eof()||in.bad())throw std::runtime_error("Unexpected PLY payload");
   return points;
 }
+// Shared numeric contract for legacy manifests and reusable fixture profiles.
+inline bool readFixtureFields(std::istream &s,Fixture &f){
+  return bool(s>>f.width_mm>>f.height_mm>>f.cell_mm>>f.baseline_x_mm>>f.baseline_y_mm>>
+      f.baseline_tolerance_mm>>f.below_mm>>f.above_mm>>f.voxel_mm>>f.min_views>>f.coverage_target)&&valid(f);
+}
+inline FixtureProfile readFixtureProfile(std::istream &in){
+  if(line(in,100)!="CFFIXTURE 1")throw std::runtime_error("Unsupported fixture profile");
+  FixtureProfile p;std::string extra;
+  std::istringstream identity(line(in,256));identity.imbue(std::locale::classic());
+  if(!(identity>>p.id>>p.revision>>p.board_plane_offset_mm)||(identity>>extra))
+    throw std::runtime_error("Invalid fixture identity");
+  std::istringstream fields(line(in,1024));fields.imbue(std::locale::classic());
+  if(!readFixtureFields(fields,p.fixture)||(fields>>extra))throw std::runtime_error("Invalid fixture dimensions");
+  std::istringstream count_line(line(in,100,true));count_line.imbue(std::locale::classic());
+  size_t count=0;
+  if(!(count_line>>count)||count>64||(count_line>>extra))throw std::runtime_error("Invalid gauge marker count");
+  for(size_t i=0;i<count;++i){
+    std::istringstream row(line(in,256,true));row.imbue(std::locale::classic());GaugeMarker m;
+    if(!(row>>m.id>>m.x_mm>>m.y_mm>>m.size_mm)||(row>>extra))throw std::runtime_error("Invalid gauge marker");
+    p.markers.push_back(m);
+  }
+  if(in.peek()!=std::char_traits<char>::eof()||in.bad()||!valid(p))
+    throw std::runtime_error("Invalid fixture profile or trailing data");
+  return p;
+}
+inline bool writeFixtureProfile(std::ostream &out,const FixtureProfile &p){
+  if(!valid(p))return false;
+  const auto &f=p.fixture;
+  out.imbue(std::locale::classic());out<<std::setprecision(std::numeric_limits<double>::max_digits10);
+  out<<"CFFIXTURE 1\n"<<p.id<<' '<<p.revision<<' '<<p.board_plane_offset_mm<<'\n'
+     <<f.width_mm<<' '<<f.height_mm<<' '<<f.cell_mm<<' '<<f.baseline_x_mm<<' '<<f.baseline_y_mm<<' '
+     <<f.baseline_tolerance_mm<<' '<<f.below_mm<<' '<<f.above_mm<<' '<<f.voxel_mm<<' '<<f.min_views<<' '
+     <<f.coverage_target<<'\n'<<p.markers.size()<<'\n';
+  for(const auto &m:p.markers)out<<m.id<<' '<<m.x_mm<<' '<<m.y_mm<<' '<<m.size_mm<<'\n';
+  return bool(out);
+}
 struct FrameInput { std::filesystem::path path; unsigned view_id; AnchorTriplet anchors; };
-struct Manifest { Fixture fixture; std::string side;std::vector<FrameInput> frames; };
-inline Manifest readManifest(std::istream &in){
-  if(line(in,100)!="CFSCAN 1")throw std::runtime_error("Unsupported scan manifest");
+struct Manifest { Fixture fixture; std::string side;std::vector<FrameInput> frames;std::optional<FixtureProfile> profile; };
+inline Manifest readManifest(std::istream &in,const std::filesystem::path &base={}){
+  const auto version=line(in,100);
+  if(version!="CFSCAN 1"&&version!="CFSCAN 2")throw std::runtime_error("Unsupported scan manifest");
   Manifest m;
   {
-    std::istringstream s(line(in,1024));s.imbue(std::locale::classic());auto &f=m.fixture;std::string extra;
-    if(!(s>>m.side>>f.width_mm>>f.height_mm>>f.cell_mm>>f.baseline_x_mm>>f.baseline_y_mm>>
-         f.baseline_tolerance_mm>>f.below_mm>>f.above_mm>>f.voxel_mm>>f.min_views>>f.coverage_target)||
-       (s>>extra)||(m.side!="top"&&m.side!="bottom")||!valid(f))throw std::runtime_error("Invalid fixture parameters");
+    std::istringstream s(line(in,16384));s.imbue(std::locale::classic());std::string extra;
+    if(!(s>>m.side)||(m.side!="top"&&m.side!="bottom"))throw std::runtime_error("Invalid scan side");
+    if(version=="CFSCAN 1"){
+      if(!readFixtureFields(s,m.fixture)||(s>>extra))throw std::runtime_error("Invalid fixture parameters");
+    }else{
+      std::string path;
+      if(!(s>>std::quoted(path))||path.empty()||path.find('\0')!=std::string::npos||(s>>extra))
+        throw std::runtime_error("Invalid fixture profile path");
+      std::ifstream profile(base/std::filesystem::u8path(path),std::ios::binary);
+      if(!profile)throw std::runtime_error("Cannot read fixture profile");
+      m.profile=readFixtureProfile(profile);m.fixture=m.profile->fixture;
+    }
   }
   // Each line is a local file, a stable view ID, and three measured camera-space
   // anchor positions. Separate manifests for opposite faces prevent accidental
@@ -76,6 +121,11 @@ inline Manifest readManifest(std::istream &in){
          a.x_marker.x>>a.x_marker.y>>a.x_marker.z>>a.y_marker.x>>a.y_marker.y>>a.y_marker.z)||
        (s>>extra)||path.empty()||path.find('\0')!=std::string::npos||f.view_id>=64||!estimatePose(m.fixture,a))
       throw std::runtime_error("Invalid frame manifest row or fixture pose");
+    if(m.profile){
+      auto adjusted=boardAnchors(*m.profile,a);
+      if(!adjusted)throw std::runtime_error("Invalid board plane offset for measured pose");
+      a=*adjusted;
+    }
     f.path=std::filesystem::u8path(path);m.frames.push_back(std::move(f));
   }
   if(in.bad()||m.frames.empty())throw std::runtime_error("No usable frame inputs");
@@ -130,8 +180,8 @@ inline bool writeRegisteredPly(std::ostream &out,const Session &s){
   }
   return bool(out);
 }
-inline bool writeSummary(std::ostream &out,const Session &s,const std::string &side){
-  if(side!="top"&&side!="bottom")return false;
+inline bool writeSummary(std::ostream &out,const Session &s,const std::string &side,const FixtureProfile *profile=nullptr){
+  if((side!="top"&&side!="bottom")||(profile&&!valid(*profile)))return false;
   const auto c=s.coverage();
   out.imbue(std::locale::classic());out<<std::setprecision(8)<<std::boolalpha;
   out<<"{\n  \"schema\": 1,\n  \"side\": \""<<side<<"\",\n  \"cells\": "<<c.cells
@@ -142,7 +192,10 @@ inline bool writeSummary(std::ostream &out,const Session &s,const std::string &s
      <<",\n  \"voxel_budget\": "<<s.voxelLimit()
      <<",\n  \"processed_samples\": "<<s.processedSamples()<<",\n  \"accepted_samples\": "<<s.acceptedSamples()
      <<",\n  \"cloud_limit_reached\": "<<s.cloudLimited()
-     <<",\n  \"geometry_complete\": false,\n  \"bom_complete\": false\n}\n";
+     ;
+  if(profile)out<<",\n  \"fixture_id\": \""<<profile->id<<"\",\n  \"fixture_revision\": "<<profile->revision
+    <<",\n  \"board_plane_offset_mm\": "<<profile->board_plane_offset_mm;
+  out<<",\n  \"geometry_complete\": false,\n  \"bom_complete\": false\n}\n";
   return bool(out);
 }
 } // namespace component_finder::scan

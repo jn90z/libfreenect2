@@ -51,6 +51,25 @@ int main(){
     std::istringstream manifest("CFSCAN 1\ntop 20 20 10 100 100 1 5 100 2 2 .75\n"
       "\"one file.ply\" 0 0 0 1 .1 0 1 0 -.1 1");
     auto config=readManifest(manifest);check(config.frames.size()==1&&config.frames[0].path.filename()=="one file.ply","manifest and quoted path");
+    FixtureProfile profile{"stencil-test",2,f,1.6,{{10,0,0,10},{11,100,0,10},{12,0,100,10}}};
+    check(valid(profile),"fixture profile");
+    auto adjusted=boardAnchors(profile,a);
+    check(adjusted&&std::abs(adjusted->origin.z-.9984)<1e-10,"board plane offset direction");
+    auto board_pose=estimatePose(f,*adjusted);
+    check(std::abs(board_pose->toFixtureMm({.005,-.005,.9984}).z)<1e-8,"board plane height zero");
+    std::ostringstream profile_bytes;check(writeFixtureProfile(profile_bytes,profile),"serialize fixture");
+    std::istringstream profile_input(profile_bytes.str());auto parsed=readFixtureProfile(profile_input);
+    check(parsed.id==profile.id&&parsed.revision==2&&parsed.board_plane_offset_mm==1.6&&parsed.markers.size()==3,"profile round trip");
+    auto malformed=profile;malformed.markers[1].id=10;check(!valid(malformed),"duplicate marker ID");
+    malformed=profile;malformed.markers[1].x_mm=90;check(!valid(malformed),"inconsistent baseline");
+    malformed=profile;malformed.markers.push_back({13,1,1,10});check(!valid(malformed),"overlapping markers");
+    malformed=profile;malformed.revision=0;check(!valid(malformed),"missing revision");
+    malformed=profile;malformed.board_plane_offset_mm=101;check(!valid(malformed),"invalid plane offset");
+    rejected=false;std::istringstream extra_profile(profile_bytes.str()+"extra");
+    try{readFixtureProfile(extra_profile);}catch(const std::runtime_error&){rejected=true;}
+    check(rejected,"profile trailing data rejected");
+    std::ostringstream metadata;check(writeSummary(metadata,s,"top",&profile)&&
+      metadata.str().find("\"fixture_revision\": 2")!=std::string::npos,"fixture provenance");
     Fixture invalid=f;invalid.cell_mm=.01;check(!valid(invalid),"bounded grid");
     std::cout<<"ComponentFinder scan coordinate, coverage and I/O tests passed\n";return 0;
   }catch(const std::exception &e){std::cerr<<e.what()<<"\n";return 1;}

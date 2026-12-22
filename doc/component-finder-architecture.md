@@ -31,7 +31,7 @@ Prefer reuse over writing new general-purpose computer vision or reconstruction 
 
 ## Coordinate system and evidence contract
 
-Camera-space samples use meters, +X right, +Y down, +Z forward (factory Kinect depth-camera frame). The fixture-space origin is on the chosen PCB surface, +X and +Y follow two orthogonal marker baselines, +Z points outward toward the camera. Internal coverage calculations use millimeters; exported registered PLY uses meters. Frame alignment must be a rigid transform, not a rescaling to force known dimensions to agree. Three anchors must correspond to known physical gauge points and the board reference plane (not an uncompensated mat below the board).
+Camera-space samples use meters, +X right, +Y down, +Z forward (factory Kinect depth-camera frame). The fixture-space origin is on the chosen PCB surface, +X and +Y follow two orthogonal marker baselines, +Z points outward toward the camera. Internal coverage calculations use millimeters; exported registered PLY uses meters. Frame alignment must be a rigid transform, not a rescaling to force known dimensions to agree. Three anchors must correspond to known physical gauge points. Legacy manifests require the board reference plane; version 2 manifests can apply a measured constant offset from the gauge plane to the board reference plane.
 
 The first scan module records measured samples only, within a rectangular ROI and a height interval. A coarse grid records distinct operator-assigned viewpoint IDs per cell. Repeated frames using the same ID do not increase view count. Red = no samples; amber = observed but insufficient distinct views; green = configured view-count target satisfied. Green is **not** proof of true surface completeness, measurement accuracy or identity. Occluded regions remain unknown. Side A and side B must be separate manifests until a calibrated flip transform is implemented. Returned PLY is a registered downsampled cloud of observed points, not a reconstructed mesh.
 
@@ -52,7 +52,8 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 
 ### P1 — calibrated acquisition and persistent session
 - [ ] Add OpenCV adapter for ArUco/ChArUco detection, camera intrinsics and distortion; solve fixture pose using known marker coordinates, reprojection checks, and pose confidence.
-- [ ] Define durable fixture profiles (initial 29 x 59 inch frame is a physical design concept, usable ROI must be measured). Record marker identifiers, orientations, known dimensions, board-plane offset and per-camera calibration version.
+- [x] Define durable fixture geometry profiles: measured ROI/baselines, optional aligned marker IDs and dimensions, board-plane offset, profile ID/revision and output snapshot.
+- [ ] Add calibrated camera profiles (intrinsics, lens distortion, sensor serial, calibration date/version) and automatic marker pose estimation. The 29 x 59 inch frame is a physical design concept; the usable ROI must be measured.
 - [ ] Add capture interface with typed timestamps, intrinsics, distortion, source frame identity, registration status, immutable frame buffers and replay source; retain existing Kinect code.
 - [ ] Attach direct RGB/depth capture worker to ComponentFinder rather than invoking separate viewer. Bound queues, report frame drops and allow cancellation.
 - [ ] Add project-local scan session manifest, keyframe store and resume support; keep per-project media separate from learned SQLite catalog.
@@ -163,3 +164,58 @@ Keep separate ownership and execution schedules for acquisition, UI/render, regi
 ```
 
 Keep standard releases CPU-compatible. For an experimental Windows OpenCL artifact, open GitHub Actions > Modern build > Run workflow, select component-finder and enable opencl_preview. The driver loader is bundled; vendor GPU runtime must already be present. Choose CL or CL KDE in the viewer when available and verify actual backend in status. Return to CPU if camera or driver behavior is unreliable. Do not install or modify system drivers automatically.
+
+### Reusable measured fixture profiles (CFSCAN 2)
+
+Keep fixture profiles in the local workstation/project data directory. The
+following is a **synthetic example**, not dimensions of the real stencil frame:
+
+```text
+CFFIXTURE 1
+bench-a 1 1.6
+20 20 10 100 100 1 5 100 2 2 0.75
+3
+10 0 0 10
+11 100 0 10
+12 0 100 10
+```
+
+Save as `bench-a.cffixture`. The second line is profile ID, positive integer
+revision, and measured board-plane offset in mm (positive toward the camera).
+The next line is the eleven fixture fields from CFSCAN 1, without the side
+prefix. The next line is marker count (0 for a manual-only gauge, otherwise
+3–64). Each row gives marker ID, center X and Y in mm, and square edge length
+in mm. Markers must be aligned with the fixture axes; first three centers must
+be the origin, positive X baseline and positive Y baseline respectively.
+Additional markers may be outside the ROI. These IDs are layout metadata for
+future detection; no marker dictionary or camera calibration is inferred.
+
+```text
+CFSCAN 2
+top "bench-a.cffixture"
+"view-a.ply" 0 0 0 1 .1 0 1 0 -.1 1
+```
+
+The profile path is relative to the manifest, or absolute. Frame rows retain
+the same format, but anchors refer to the measured **gauge plane** rather than
+the PCB surface. The rigid plane normal shifts all three anchors toward the
+board by the measured offset, without changing depth scale. This assumes
+parallel planes; board warpage, tilted fixtures and flipped-board thickness
+must be measured separately. An invalid pose/offset fails closed. The program
+writes a complete profile snapshot as `fixture.cffixture` and records its ID,
+revision and offset in the final JSON. Legacy CFSCAN 1 remains supported.
+Do not change a physical fixture without incrementing its revision.
+
+### Bounded CPU/disk overlap
+
+The offline command accepts `--prefetch` (PowerShell: `-Prefetch`) to overlap
+one future PLY decode with current registration. Serial remains the default
+until measured on the engineering laptops. At most two decoded frame buffers
+are resident; the input point limit applies to each. The C++17 future propagates
+the decoder's errors and joins before its captured state is destroyed; the
+main thread alone owns the mutable scan Session. No frame is silently skipped
+or reordered, and all validation still precedes output creation. Stage timings
+are per-stage elapsed times, not additive wall time when overlap is enabled.
+This is not yet the live capture mailbox, renderer or GPU reconstruction
+scheduler. A later live pipeline needs separate bounded lossy preview and
+non-lossy evidence queues, explicit cancellation, and measured resource caps.
