@@ -17,6 +17,14 @@ Maintainer: Joseph Niksa. This branch is a PCB reverse-engineering application; 
 
 Prefer reuse over writing new general-purpose computer vision or reconstruction algorithms. Keep the driver independent of CAD, GUI, OpenCV and Open3D. Integrate optional backends at the application layer behind narrow interfaces. Evaluate native Windows build size, startup latency, reproducible dependency versions, runtime licenses and CPU-only operation before adding a dependency to the standard portable ZIP.
 
+### Scan-first execution contract
+
+The maintainer has chosen a sequential automatic workflow: **acquire → finalize measured model → analyze → review/export**. Capture owns sensor/frame lifetime, calibrated pose tracking, coarse preview/coverage, image quality and durable keyframe admission. It does not schedule OCR, component recognition, CAD/model matching, SQL candidate searches, library import/indexing or network lookups. These activities belong to independent post-capture jobs, with their own CPU/GPU and memory limits. Fiducial detection is a required geometric tracking task, not a part lookup.
+
+A stop/finalize boundary must drain admitted evidence and create a versioned, immutable acquisition snapshot. Refine pose and geometry, fuse observed surfaces, stitch macro views and validate measurement uncertainty against that snapshot. Component segmentation/OCR and candidate search may start only after the relevant measured model and image mappings are finalized, with no acquisition running for the same project. Use cached local descriptors and batch candidate queries; reuse equivalent measured component clusters where justified, but do not equate appearance with manufacturer/MPN. The BOM remains dynamic during analysis and operator review, not during camera movement. Existing manual projects are independent of automatic capture, and may continue to be reviewed offline.
+
+If the final model has insufficient evidence, resume a targeted capture into a new revision; preserve earlier evidence and explicit confirmations, mark affected derived measurements/candidates stale, and require appropriate re-verification. Separate capture coverage, model quality, and BOM verification status; no stage can guarantee unseen geometry or exact identity. This is a scheduling and data-lifecycle contract, not a new implementation claim. The current observed-cloud worker already avoids component lookups.
+
 ### Module guide
 
 - `examples/component_finder/project.h`: inspection identities, observations, scale, validation and BOM export.
@@ -61,28 +69,29 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [ ] Measure the actual 29 x 59 inch fixture usable ROI and validate detector residuals, accuracy and viewing distance.
 - [x] Add immutable registered-frame input, monotonic host/session identity, raw device timestamps and sequence numbers, fixed per-session camera profile and tracking state.
 - [ ] Add replay source through the same interface and prove equivalent processing.
-- [x] Implement experimental direct Kinect CLI and locally test bounded latest-candidate worker with superseded frames and graceful stop. New CLI CI/hardware pending.
+- [x] Implement experimental direct Kinect CLI and locally test bounded latest-candidate worker with superseded frames and graceful stop. Linux build and help smoke test passed; physical capture pending.
 - [ ] Attach worker to ComponentFinder GUI, separate durable keyframe evidence and track complete source sequence gaps/health.
 - [ ] Add project-local scan session manifest, keyframe store and resume support; keep per-project media separate from learned SQLite catalog.
 - [x] Derive coarse session viewpoint IDs from fitted marker poses and apply residual/degeneracy checks; report tracking loss and reacquisition during replay.
 - [ ] Add per-surface viewing direction, uncertainty and live relocalization from synchronized images; coarse global viewpoint IDs are not proof of independent per-cell geometry.
 - [ ] Gate: live and replay paths produce equivalent processing from the same calibrated frames; invalid poses cannot update coverage.
 
-### P2 — reconstruction and guided scanning
+### P2 — guided acquisition and post-capture reconstruction
 - [ ] Evaluate Open3D C++ optional backend with pinned prebuilt binaries/packages. Use RGB-D odometry or known fiducial pose; do not duplicate the underlying reconstruction algorithms.
-- [ ] Integrate TSDF or equivalent volumetric fusion, reconstruct observed surfaces, generate textured meshes and preserve unknown/occluded cells. Keep reference CAD geometry separate from measured mesh.
+- [ ] Separate lightweight capture-time coverage/preview from a cancellable post-capture finalization job; freeze a versioned acquisition snapshot before starting reconstruction and recognition.
+- [ ] Integrate post-capture TSDF or equivalent volumetric fusion, refine alignment, reconstruct observed surfaces, generate textured meshes and preserve unknown/occluded cells. Keep reference CAD geometry separate from measured mesh.
 - [ ] Track viewing directions, frame quality, depth confidence, surface normals, reprojection residuals and expected observable surface coverage. Use next-best-view suggestions and a configurable stop condition based on improvement plateau.
 - [ ] Add native live preview, coverage overlay, scan rescan requests and separate geometry/BOM completeness indicators; never claim complete hidden geometry.
 - [ ] Gate: real sample board mesh and calibrated reference geometry agree within measured uncertainty; repeated identical frames cannot falsely certify completeness.
 
-### P3 — PCB interpretation and high-resolution imagery
+### P3 — post-capture PCB interpretation and high-resolution imagery
 - [ ] Segment board plane and outline in fixture coordinates; support rectangular, irregular and panelized boards, mounting holes and both sides.
 - [ ] Acquire calibrated overhead/macro images; rectify and stitch in physical coordinates, estimate distortion and scale uncertainty. Use multi-resolution patches for fine SMD identification.
 - [ ] Detect parts via height, silhouette, image features, terminal patterns, and OCR. Handle flush/low components, occlusion, reflective surfaces and unlabeled parts.
 - [ ] Associate observations by board-local coordinate and physical instance ID; allow correction, split/merge and top/bottom transforms.
 - [ ] Gate: measured 0402/0603/0805/1206 sample set and known connector pitch; measure false detections and quantify uncertainty under different lighting/angles.
 
-### P4 — CAD matching, local intelligence and engineering handoff
+### P4 — post-capture CAD matching, local intelligence and engineering handoff
 - [ ] Add STEP/IGES tessellation adapter (evaluate Open CASCADE) and DXF outline parser; preserve units, mounting orientation and model provenance. Keep the installed DipTrace library in place; no duplication or distribution.
 - [ ] Generate searchable descriptors (body bounds, pin pitch/count, silhouette, visible surface geometry and visual marks). Rank class/package first, exact model later. Distinguish unknown from conflicting evidence and avoid fabricated confidence probabilities.
 - [ ] Add local Tesseract OCR initial backend; rotate/contrast crops and correlate silkscreen to nearby physical objects, never treat a reference prefix as proof.
@@ -143,7 +152,7 @@ The viewer attempts CPU fallback if an explicitly selected non-CPU backend fails
 
 ### Proposed real-time pipeline and performance gates
 
-Keep separate ownership and execution schedules for acquisition, UI/render, registration/fusion, image recognition, and disk persistence. In a game-like architecture frame presentation should not wait synchronously for OCR, SQL, mesh extraction or CAD lookup. The renderer consumes the latest immutable scene snapshot, while acquisition owns a bounded capture ring and workers consume eligible keyframes. Prefer intentional backpressure: old preview frames may be replaced; rejected or skipped analysis frames must have counters and reasons; retained evidence and explicitly requested recordings must never be silently discarded. Never run a second reconstruction task just because a newer frame arrived while the first is busy.
+Keep separate ownership and execution schedules for acquisition, UI/render, lightweight registration, and disk persistence. Full reconstruction and component recognition are explicitly post-capture jobs; do not run OCR, SQL candidate queries, mesh extraction or CAD lookup during the live capture stage. The renderer consumes the latest immutable scene snapshot, while acquisition owns a bounded capture ring and workers consume eligible keyframes. Prefer intentional backpressure: old preview frames may be replaced; rejected or skipped analysis frames must have counters and reasons; retained evidence and explicitly requested recordings must never be silently discarded. Never run a second reconstruction task just because a newer frame arrived while the first is busy.
 
 | Stage | Initial engineering target, not measured guarantee |
 | --- | --- |

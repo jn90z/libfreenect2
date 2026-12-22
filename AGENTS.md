@@ -13,6 +13,7 @@ This branch is Joseph Niksa's offline-first ComponentFinder PCB reverse-engineer
 ## Engineering boundaries
 
 - Native portable Windows app, cross-platform testable C++ core; use existing proven computer-vision/reconstruction libraries where appropriate. Pin dependencies and review licensing/packaging. CPU-only use must remain possible; benchmark GPU and resource limits before claims.
+- Automatic workflow is acquire/guide → finalize measured model after capture → analyze/identify → review/export. During capture, no automatic component recognition, OCR, CAD loading/matching, catalog lookup or public-data downloads; capture resources are reserved for calibrated tracking, lightweight coverage and durable evidence. Finalization/analysis are separately bounded jobs. Preserve evidence revisions and invalidate affected derived results on rescan.
 - Freehand camera pose, metric measurement and tracking confidence must be explicit; never integrate stale/invalid pose or present unknown geometry/identity as verified.
 - Do not upload, transmit or commit customer board images, CAD data, markings, BOMs, private catalogs or scan-derived queries. Use authorized local references; public bulk downloads must be opt-in and must not disclose board/project information. No unapproved scraping.
 - Keep operator approval separate from suggestions. Preserve unknown values, manufacturer and part number when evidence is insufficient.

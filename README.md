@@ -2,31 +2,42 @@
 
 **Branch:** `component-finder` · **Maintainer:** Joseph Niksa ([@jn90z](https://github.com/jn90z)) · **Status:** Development preview
 
-ComponentFinder is an offline-first native Windows engineering workstation for starting a preliminary BOM from a physical assembled circuit board. The intended workflow is freehand scanning with Kinect v2 for coarse 3D geometry, calibrated high-resolution/macro imagery for small components and markings, comparison with an authorized local CAD/component database, and an interactive BOM that improves as new evidence and operator confirmations arrive.
+ComponentFinder is an offline-first native Windows engineering workstation for starting a preliminary BOM from a physical assembled circuit board. The intended workflow is freehand scanning with Kinect v2 for coarse 3D geometry, calibrated high-resolution/macro imagery for small components and markings, then finalized measured reconstruction, comparison with an authorized local CAD/component database, and an interactive BOM that improves during post-scan analysis and operator review.
 
 This is an independent development branch of the modernized [OpenKinect/libfreenect2](https://github.com/OpenKinect/libfreenect2) fork. The existing Kinect capture viewer is preserved. The default branch is not changed by ComponentFinder development.
 
 ## Current development checkpoint
 
-**Last change:** Added a bounded native live scan worker and experimental `ComponentFinderLive` CLI. It opens Kinect directly, caps analysis candidate rate, integrates only newly validated poses and saves observed geometry and tracking telemetry on stop. Updated Linux optional-target build/smoke test and dependency-free worker regression tests. Live hardware and new CI are pending; the standard Windows package still excludes OpenCV-based tools.
+**Last change:** Adopted a scan-first, reconstruct-second, identify-third processing policy. Live acquisition is reserved for capture, calibration, lightweight geometry/coverage feedback and evidence storage. Full reconstruction, segmentation, OCR and part/CAD lookups are separate post-capture jobs. This commit changes documentation and roadmap only; the existing capture worker already performs no part lookup.
 
-**Last verified code baseline:** [`d02f11d`](https://github.com/jn90z/libfreenect2/commit/d02f11d7d74adca78e245f6aa92aa4143cc0d65b) — factory camera profiles, same-retained-frame bundles and optional ArUco detector; Windows and Linux CI passed, including Linux synthetic detector-to-pose self-test.
+**Last verified code baseline:** [`0715ae1`](https://github.com/jn90z/libfreenect2/commit/0715ae1f08742b326e1c923eeaf6e81e0a67ebda) — bounded native continuous Kinect worker and experimental `ComponentFinderLive` CLI; Windows and Linux CI passed, including the Linux detector and live CLI help smoke test.
 
 | Validation | Status |
 | --- | --- |
 | Windows x64 CI (verified baseline) | Passed |
-| Linux CI / OpenCV 4.6.0 detector (verified baseline) | Passed |
-| Native scan and live worker regression tests (current code) | Passed locally with C++17, optimized build and strict warnings |
-| New native live CLI build | CI pending; hardware testing pending |
+| Linux CI / OpenCV 4.6.0 detector / live CLI build (verified baseline) | Passed |
+| Native scan and live worker regression tests | Passed locally and in CI |
+| Actual native live CLI capture | Physical testing pending; optional source-build tool, not shipped in standard Windows ZIP |
 | Synthetic serial/prefetched CFSCAN 3 replay equivalence | Passed previously |
 | Physical Kinect, macro camera and fixture accuracy testing | Pending |
 | Laptop GPU and sustained resource benchmarking | Pending |
 
-[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/50973984397) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/50973984397/artifacts/17512765309) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
+[Verified CI run](https://github.com/jn90z/libfreenect2/actions/runs/50975283898) · [ComponentFinder-preview-x64 artifact](https://github.com/jn90z/libfreenect2/actions/runs/50975283898/artifacts/17512363625) · [All builds](https://github.com/jn90z/libfreenect2/actions/workflows/modern-build.yml)
 
-The verified Actions artifact was 2,800,413 bytes (~2.67 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
+The verified Actions artifact was 2,802,290 bytes (~2.67 MiB compressed, not installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
 
-**Next implementation target:** Validate the optional live CLI build, then add sensor-free replay through the same bounded analysis interface, persistent non-lossy keyframes and calibrated physical fixture testing. Connect the eventual worker to the native ComponentFinder GUI for interactive tracking/coverage. Do not confuse the current CLI with a shipping live GUI or volumetric fusion.
+**Next implementation target:** Durable non-lossy keyframes and sensor-free replay through the same bounded worker, with an explicit capture-finalization boundary. Validate the calibrated physical fixture, then connect native GUI tracking/coverage and a separate post-capture model finalization job. No automatic component identification or catalog lookup on the live capture path.
+
+## Processing policy — scan first, identify later
+
+| Stage | Runs while capturing? | Output and gate |
+| --- | --- | --- |
+| Acquire and guide | Yes | Calibrated, timestamped RGB/depth/macro evidence; lightweight registered preview, pose and quality feedback; operator stops when observable coverage and image quality are sufficient |
+| Finalize measured model | No | Refine registration, fuse selected keyframes, rectify/stitch macro imagery, align board faces, quantify uncertainty and preserve unknown regions; produce a versioned measured model |
+| Analyze and identify | No | Segment physical components, measure packages, OCR markings/silkscreen, rank locally stored CAD/part candidates once useful evidence exists |
+| Review and export | No | Operator resolves ambiguity, confirms candidates or leaves unknowns; BOM progressively improves during review and targeted reanalysis |
+
+No OCR, model similarity inference, CAD loading/indexing, catalog lookups or public-data downloads are automatically scheduled during acquisition. Capture-time fiducial detection and geometric quality checks are not component recognition. Lightweight preview need not be the final scan resolution. Retain sufficient high-quality evidence to refine the result after capture without keeping every preview frame. If finalization reveals insufficient quality/coverage, guide a targeted rescan; invalidate/recompute affected derived measurements and candidates against the new scan revision, while retaining prior evidence and explicitly reviewing any affected confirmations. Do not falsely certify hidden surfaces or exact part identities. The existing manual photo/BOM workflow remains available independently of automatic scanning.
 
 ## Development roadmap and TODOs
 
@@ -60,7 +71,7 @@ A checked item indicates an implemented scope backed by code or documented verif
 ### Phase 2 — Automatic calibrated acquisition and freehand tracking (next)
 
 - [x] Define durable rectified-depth camera profiles: sensor identity, image dimensions, intrinsics, raw distortion provenance, pixel-center convention and calibration revision/date (factory date and legacy replay serial may be unknown).
-- [x] Add same-retained-frame bundle export: registered color BMP, undistorted depth PFM, PLY, factory camera profile and completion marker (native Windows build/hardware validation pending).
+- [x] Add same-retained-frame bundle export: registered color BMP, undistorted depth PFM, PLY, factory camera profile and completion marker (Windows build passed; physical validation pending).
 - [x] Implement and locally regression-test rectified marker-pixel to metric 3D center conversion, rejecting missing, discontinuous or poorly supported depth.
 - [x] Implement optional pinned OpenCV 4.6.0 ArUco observer and pass Linux synthetic detector-to-pose CI; initial dictionary is DICT_4X4_1000.
 - [ ] Add ChArUco calibration and dictionary metadata/configuration; physically validate detector recognition.
@@ -68,7 +79,7 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [ ] Prove the detector-to-pose path with synthetic/recorded fixtures, including partial visibility, glare, oblique views, missing markers and wrong correspondence.
 - [x] Implement a native bounded registered-frame analysis interface: owned immutable input, monotonic session identity, host and device timestamps, fixed sensor/calibration profile, gated tracking state and telemetry.
 - [ ] Connect recorded bundle/keyframe replay to the same live analysis interface and prove equivalent processing.
-- [x] Implement experimental direct Kinect capture CLI, no separate viewer process; rate-limited registration, optional compiled depth backend with CPU fallback, Ctrl+C/duration stop and local export (new CI and physical capture pending).
+- [x] Implement experimental direct Kinect capture CLI, no separate viewer process; rate-limited registration, optional compiled depth backend with CPU fallback, Ctrl+C/duration stop and local export (Linux build passed; physical capture pending).
 - [ ] Integrate native live acquisition/coverage controls into ComponentFinder GUI; validate freehand movement, distance and orientation with physical fixture.
 - [ ] Connect calibrated macro/USB camera and still-image sources; distinguish their measurement resolution and camera transforms.
 - [x] Implement and locally test single-pending-candidate acquisition queue, superseded frame accounting, graceful drain and worker failure propagation.
@@ -77,18 +88,20 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [ ] Add tracking continuity, live relocalization and per-surface viewing/uncertainty tracking; evaluate existing RGB-D odometry/ICP rather than reinventing SLAM.
 - [ ] **Acceptance gate:** Same calibrated recorded frames and live path yield equivalent registration; tracking loss never changes the retained model.
 
-### Phase 3 — Real-time reconstruction, guided scanning and performance
+### Phase 3 — Guided acquisition, post-capture reconstruction and accuracy
 
 - [ ] Evaluate a pinned, optional Open3D or equivalent native reconstruction backend with CPU fallback and verified redistribution terms.
-- [ ] Implement RGB-D fusion (TSDF or equivalent), measured surface/mesh generation and incremental texture updates.
+- [ ] Implement lightweight live registered geometry/coverage preview, independent of final reconstruction resolution.
+- [ ] Define explicit capture finalization and versioned evidence/model handoff; gate automatic analysis until capture stops and the measured model is ready.
+- [ ] Implement post-capture RGB-D fusion (TSDF or equivalent), refined pose alignment, measured surface/mesh generation and texture updates.
 - [ ] Integrate a responsive native 3D display with coverage, tracking state and missing/uncertain surface overlays.
 - [ ] Add next-best-view/rescan requests and configurable scan-completion criteria based on independent evidence and diminishing improvement.
 - [ ] Preserve unknown/occluded regions; never fill unseen geometry as verified or confuse CAD candidates with measured surfaces.
-- [ ] Add bounded asynchronous CPU/GPU scheduling, frame-time and memory budgets, throttling and device-loss recovery; prioritize responsive UI over analyzing every preview frame.
+- [ ] Add bounded asynchronous CPU/GPU scheduling, frame-time and memory budgets, throttling and device-loss recovery; reserve capture resources for tracking, preview and evidence persistence. Run expensive finalization and analysis as separate cancellable jobs, not on the acquisition scheduler.
 - [ ] Benchmark sustained acquisition, rendering, reconstruction and thermal behavior on actual laptop CPU/GPU hardware.
 - [ ] **Acceptance gate:** Calibrated physical board/model is repeatable within measured uncertainty; repeated near-identical images cannot falsely establish completeness.
 
-### Phase 4 — PCB segmentation, component measurements and OCR
+### Phase 4 — Post-scan PCB segmentation, component measurements and OCR
 
 - [ ] Identify board plane, outline, mounting holes and panelized/irregular boards; establish board coordinates and top/bottom flip transform.
 - [ ] Rectify and stitch calibrated macro imagery in physical coordinates, including distortion and scale uncertainty.
@@ -100,13 +113,13 @@ A checked item indicates an implemented scope backed by code or documented verif
 - [ ] Expand resistor code interpretation (including EIA-96); avoid guessing values for unmarked components.
 - [ ] **Acceptance gate:** Compare detected locations, package dimensions, pin counts/pitch and OCR with ground-truth representative boards and known reference samples.
 
-### Phase 5 — Local CAD library, progressive intelligence and private enrichment
+### Phase 5 — Post-scan local CAD matching, progressive intelligence and private enrichment
 
 - [ ] Parse/tessellate authorized STEP/STP/IGES models; support DXF outlines and additional STL formats with explicit units and orientation.
 - [ ] Build searchable geometry descriptors: body bounds, silhouettes, visible shape, pin pitch/count, mounting height and feature signatures.
 - [ ] Compare scanned, soldered component geometry with only the observable regions of reference models.
 - [ ] Add local visual similarity matching using stored approved crops, OCR, geometry and package classes.
-- [ ] Rank competing package/manufacturer/MPN candidates with supporting and contradicting evidence; update rankings as observations arrive.
+- [ ] Rank competing package/manufacturer/MPN candidates with supporting and contradicting evidence; update rankings during post-scan analysis, engineer review and targeted rescans.
 - [ ] Confirm, reject or correct candidates through operator feedback; reuse approved learning across projects without silently promoting guesses to verified facts.
 - [ ] Support authorized local manufacturer drawings/catalog imports and public bulk updates with provenance, versioning and deduplication.
 - [ ] Evaluate permitted Component Search Engine access or authorized model imports; no automatic scraping or upload of scan-derived queries.
@@ -115,7 +128,7 @@ A checked item indicates an implemented scope backed by code or documented verif
 
 ### Phase 6 — Dynamic BOM, engineering handoff and production readiness
 
-- [ ] Synchronize live board map, physical instance selection, ranked candidate lists, marking evidence and editable BOM.
+- [ ] Synchronize finalized board map, physical instance selection, ranked candidate lists, marking evidence and editable BOM during post-scan review.
 - [ ] Allow engineers to resolve ambiguity (e.g. Wago vs TE vs BJB) or leave exact manufacturer/MPN unknown.
 - [ ] Group BOM by verified identity and physical quantity; maintain distinct unresolved candidates and board locations.
 - [ ] Export preliminary and reviewed BOM/coordinate reports, measured 3D model and evidence packages with unknown fields explicit.
@@ -130,9 +143,9 @@ A checked item indicates an implemented scope backed by code or documented verif
 | --- | --- |
 | Acquisition | Kinect RGB/depth for coarse geometry, macro/still imagery for fine detail; freehand camera movement around stationary PCB |
 | Calibration | Measured fixture/marker layout, per-camera intrinsics, pose quality checks, known metric scale |
-| Reconstruction | Progressively registered measured 3D geometry, later volumetric fusion and guided coverage |
-| Perception | Board segmentation, local OCR and calibrated package/terminal measurements |
-| Knowledge | Private SQLite catalog, authorized DipTrace/local CAD/drawings, operator-approved learning |
+| Reconstruction | Lightweight live registered preview and guided coverage; accurate final fusion and refinement after acquisition |
+| Perception | Post-capture board segmentation, local OCR and calibrated package/terminal measurements |
+| Knowledge | Post-capture private SQLite catalog, authorized DipTrace/local CAD/drawings, operator-approved learning |
 | Review | Physical instance identity, evolving candidates, evidence and verified/unknown BOM fields |
 | Resources | CPU-compatible baseline, optional GPU acceleration, bounded memory/queues, responsive UI |
 | Privacy | Offline-first, no proprietary data sent out, no required account/cloud service |

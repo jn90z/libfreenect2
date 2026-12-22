@@ -89,7 +89,7 @@ The repository should ship the native acquisition/comparison engine, tests, scri
 - Obtain candidate component regions using height, texture, outlines, terminal patterns and local OCR. Persist one physical component identity per location, associate repeated views without duplicating BOM quantity, and retain separate locations for visually identical parts. Board material and solder joints are not automatically independent components.
 - Normalize CAD assets by confirmed units and mounting orientation; tessellate STEP/IGES with a local CAD kernel and extract 2D DXF outlines at known scale. Cache geometry descriptors, orthographic silhouettes, pin pitch, height and surface features. Use dimensions as a coarse index before scoring model shape against visible board-mounted geometry; compare only observable surfaces and account for occlusion.
 - Keep ranked candidates, supporting/contradicting observations, and operator corrections separate from verified exact identities. Group BOM rows by verified identity; unknown similar shapes remain tentative clusters. Allow engineers to split/merge physical observations, reject candidates and approve known reference models. Never infer unseen values or ratings.
-- Continuous acquisition should run on a bounded worker pipeline, updating the board map and BOM asynchronously. The UI should expose scan coverage, dropped frames, stale evidence and uncertainty. Validate with synthetic geometry and recorded real samples before claims of automatic accuracy.
+- Continuous acquisition should run on a bounded worker pipeline, updating only the geometric preview, coverage, tracking and evidence quality. After capture stops, finalize the measured model and run component recognition, OCR and local part/CAD matching asynchronously; update the BOM during post-scan analysis and review. The UI should expose scan coverage, dropped frames, stale evidence and uncertainty. Validate with synthetic geometry and recorded real samples before claims of automatic accuracy.
 
 ## Registered scan-session prototype
 
@@ -129,5 +129,5 @@ Ctrl+C stops and saves observed coverage/cloud and `live_frames.csv` /
 `live_stats.json`. Missing tracking never updates the geometry; a full
 pending slot may drop an unprocessed candidate and reports the drop.
 The standard Windows preview does not yet ship the optional live CLI.
-Device/hardware performance and the final interactive GUI are still pending.
+Linux CLI build/help CI passed; device/hardware performance and the final interactive GUI are still pending.
 See the [continuous acquisition design](component-finder-architecture.md#continuous-registered-frame-acquisition-worker-phase-2).
