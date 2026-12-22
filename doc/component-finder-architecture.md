@@ -7,7 +7,7 @@ Maintainer: Joseph Niksa. This branch is a PCB reverse-engineering application; 
 | Layer | Responsibility | Implementation now |
 | --- | --- | --- |
 | Acquisition | Timestamped color, IR and metric depth; ownership and lifetime | Existing libfreenect2 + KinectV2Viewer, PLY snapshots and recording/replay |
-| Calibration | Intrinsics, distortion, fixture fiducials and per-frame pose | Existing factory calibration; manual three-anchor and measured multi-marker rigid poses, versioned fixture geometry; no automatic detector yet |
+| Calibration | Intrinsics, distortion, fixture fiducials and per-frame pose | Versioned depth-camera profiles and synchronized viewer bundles; geometry-only pose tracking; opt-in offline OpenCV detector, CI validation pending |
 | Registered scan | Bounded frame processing, coverage and observed geometry | Native C++17 scan session and CLI |
 | Reconstruction | Robust tracking, volumetric fusion, mesh and visibility | Planned Open3D adapter; existing registered cloud is NOT fused mesh |
 | PCB interpretation | Board plane, outlines, component instances, silkscreen association | Manual image observations; automated segmentation planned |
@@ -53,9 +53,11 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [ ] Validate physical stencil-frame surface flatness and known marker spacing; record board-plane offsets.
 
 ### P1 — calibrated acquisition and persistent session
-- [ ] Add OpenCV adapter for ArUco/ChArUco detection, camera intrinsics and distortion; solve fixture pose using known marker coordinates, reprojection checks, and pose confidence.
+- [ ] Verify new opt-in OpenCV 4.6.0 ArUco detector and synthetic detector-to-pose test; add ChArUco calibration, dictionary metadata and live/image reprojection checks.
 - [x] Define durable fixture geometry profiles: measured ROI/baselines, optional aligned marker IDs and dimensions, board-plane offset, profile ID/revision and output snapshot.
-- [ ] Add calibrated camera profiles (intrinsics, lens distortion, sensor serial, calibration date/version) and automatic marker pose estimation. The 29 x 59 inch frame is a physical design concept; the usable ROI must be measured.
+- [x] Add persistent rectified-depth camera profiles (intrinsics, raw lens distortion provenance, sensor identity, calibration date/version and pixel-center convention). Unknown factory calibration date and legacy replay serial are explicit.
+- [x] Export same-retained-frame viewer bundles and test rectified pixel-to-metric pose input conversion without OpenCV. Windows export and detector CI are pending.
+- [ ] Measure the actual 29 x 59 inch fixture usable ROI and validate detector residuals, accuracy and viewing distance.
 - [ ] Add capture interface with typed timestamps, intrinsics, distortion, source frame identity, registration status, immutable frame buffers and replay source; retain existing Kinect code.
 - [ ] Attach direct RGB/depth capture worker to ComponentFinder rather than invoking separate viewer. Bound queues, report frame drops and allow cancellation.
 - [ ] Add project-local scan session manifest, keyframe store and resume support; keep per-project media separate from learned SQLite catalog.
@@ -95,7 +97,7 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [Tesseract](https://github.com/tesseract-ocr/tesseract): proposed local OCR.
 - [DipTrace model library](https://diptrace.com/download/libraries-and-3d-models/): operator-provided CAD references, not shipped by this repository.
 
-These listed future dependencies are not included or required by the P0 scan CLI. Credit upstream research and software, retain all applicable license notices, and keep authorized third-party data private.
+The experimental OpenCV observer is an opt-in separate target. These dependencies are not included or required by the P0 scan CLI or standard Windows package. Credit upstream research and software, retain all applicable license notices, and keep authorized third-party data private.
 
 ## Practical test workflow (manual alignment)
 
@@ -276,3 +278,75 @@ errors for accepted poses are still fatal and no output is created. Serial and
 prefetched replay preserve input order. The native tracking core is reusable
 for live acquisition, but real-time detector, camera intrinsics, synchronized
 RGB/depth registration, temporal tracking, SLAM and GPU fusion remain TODOs.
+
+### Camera profiles and synchronized frame bundles (Phase 2)
+
+`CFCAMERA 1` records rectified-depth projection and raw distortion provenance.
+Example numbers below are synthetic; **use the factory profile automatically
+exported from your actual viewer frame**, not these example intrinsics:
+
+```text
+CFCAMERA 1
+"synthetic-camera" 1 factory unknown
+rectified-depth 512 424 400 400 256 212 0.5
+0 0 0 0 0
+```
+
+Identity row: quoted sensor ID, positive revision, source (`factory` or
+`measured`), date YYYY-MM-DD (factory date may be unknown). A legacy replay
+does not carry a sensor serial and exports "unknown". Optical row: domain,
+width, height, fx, fy, cx, cy in pixels and pixel-center offset. The final row
+uses Brown-Conrady coefficient order k1 k2 p1 p2 k3. The Kinect driver uses
+half-pixel centers; projection to meters follows its existing
+`Registration::getPointXYZ` convention:
+x=(u+0.5-cx)*z/fx; y=(v+0.5-cy)*z/fy, z=depth_mm/1000.
+The profile retains factory distortion for provenance, not to reapply it to
+already undistorted depth. Measured profiles require an explicit valid date;
+there is no calibration optimizer yet.
+
+KinectV2Viewer's Snapshot menu includes **ComponentFinder frame bundle (new
+folder)**. It writes `camera.cfcamera`, `registered.bmp`, `undistorted.pfm`,
+`cloud.ply` and last `complete.txt` (CFBUNDLE 1), all derived from one
+retained preview frame set. Never substitute raw PFM or full-resolution RGB
+for registered 512x424 color/depth. Frame sets use existing driver registration;
+this does not prove hardware exposure synchronization or eliminate motion
+artifacts. Use frozen measurement mode if desired. The export refuses existing
+destinations. Discard incomplete bundles; the completion marker is not a
+cryptographic integrity check. Keep all data private.
+
+#### Optional offline ArUco observer
+
+Use an OpenCV 4.6.0 development installation with contrib ArUco, then
+configure `-DCOMPONENT_FINDER_OPENCV=ON`. The optional target is
+`ComponentFinderObserve`; Linux CI requests the pinned API version and runs
+a generated synthetic marker-to-pose self-test. No OpenCV dependency or DLL is
+added to the standard Windows ZIP, and Windows packaging of the observer is
+not yet verified. See the [OpenCV 4.6 ArUco API](https://docs.opencv.org/4.6.0/d9/d6a/group__aruco.html).
+
+Print markers from **DICT_4X4_1000** matching the measured fixture IDs; IDs of
+unrelated markers are ignored. The initial detector uses registered color at
+the depth sensor resolution, subpixel-refined corners and perspective-correct
+diagonal intersection for square center. A 3x3 depth neighborhood must lie
+inside the marker, have at least five valid samples, and have no more than
+30 mm spread (initial provisional gate). Edges shorter than eight pixels and
+degenerate/out-of-bounds quadrilaterals are rejected. Median depth is unprojected
+using the profile; metric pose residual and geometric validity gates still
+apply in the scan engine. This approach can fail under foreshortening,
+registration artifacts and reflective/missing depth; do not interpret residuals
+as certified absolute accuracy. Larger markers and controlled lighting may
+be needed for Kinect's 512x424 registered image.
+
+Run the optional executable against a measured fixture and a complete bundle:
+
+```text
+ComponentFinderObserve bench.cffixture view-a.cfbundle
+```
+
+It emits one quoted CFSCAN 3 row (absolute local PLY path and measured marker
+centers in meters) to stdout, with gate status on stderr. Build a CFSCAN 3
+manifest with the fixture header and one row per ordered bundle. A pose-invalid
+row remains explicit; the scan engine skips it rather than using stale pose.
+The optional observer is an offline single-frame adapter, not the live
+tracking scheduler, ChArUco calibration optimizer, RGB-D odometry or fusion
+engine. Local dependency-free camera/decoder/marker conversion tests passed;
+OpenCV compilation and synthetic detection still require CI verification.

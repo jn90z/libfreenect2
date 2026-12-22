@@ -7,6 +7,7 @@
 #include <chrono>
 #include <libfreenect2/frame_listener_impl.h>
 #include <array>
+#include <utility>
 
 namespace kinect_viewer
 {
@@ -20,6 +21,7 @@ struct Preview
   std::vector<float> raw_depth;
   std::vector<float> undistorted_depth;
   std::vector<CloudPoint> cloud;
+  std::string sensor_id="unknown"; // legacy recording headers have no serial
   Freenect2Device::IrCameraParams ir{};
   Freenect2Device::ColorCameraParams color{};
   unsigned fps = 0;
@@ -38,8 +40,8 @@ struct Preview
 class PreviewBuilder
 {
 public:
-  PreviewBuilder(Freenect2Device::IrCameraParams ir, Freenect2Device::ColorCameraParams color)
-    : ir_(ir), color_(color), registration_(ir, color) {}
+  PreviewBuilder(Freenect2Device::IrCameraParams ir, Freenect2Device::ColorCameraParams color, std::string sensor_id="unknown")
+    : ir_(ir), color_(color), registration_(ir, color), sensor_id_(std::move(sensor_id)) {}
   std::shared_ptr<Preview> build(const FrameMap &frames)
   {
     const auto started=std::chrono::steady_clock::now();
@@ -52,6 +54,7 @@ public:
     preview->frame_sets = preview->invalid_frames = preview->recorded_sets = preview->recorded_bytes = preview->wait_polls = 0;
     preview->health = {};
     preview->exposure = preview->gain = preview->gamma = 0;
+    preview->sensor_id = sensor_id_;
     preview->ir = {};
     preview->color = {};
     constexpr std::array<Frame::Type, 3> types{Frame::Color, Frame::Depth, Frame::Ir};
@@ -112,6 +115,7 @@ private:
   Freenect2Device::IrCameraParams ir_;
   Freenect2Device::ColorCameraParams color_;
   Registration registration_;
+  std::string sensor_id_;
   Frame undistorted_{512,424,4,nullptr,Frame::Float};
   Frame registered_{512,424,4,nullptr,Frame::BGRX};
   Frame bigdepth_{1920,1082,4,nullptr,Frame::Float};

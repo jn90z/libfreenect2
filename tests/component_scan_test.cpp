@@ -1,4 +1,5 @@
-#include "component_finder/scan_io.h"
+#include "component_finder/camera_io.h"
+#include "component_finder/marker_observation.h"
 #include <iostream>
 using namespace component_finder::scan;
 static void check(bool ok,const char *msg){if(!ok)throw std::runtime_error(msg);}
@@ -119,6 +120,47 @@ int main(){
     check(shifted_roundtrip.roi_x_mm==20&&shifted_roundtrip.roi_y_mm==30,"ROI offset persisted");
     std::istringstream legacy_profile("CFFIXTURE 1\nold 1 0\n20 20 10 100 100 1 5 100 2 2 .75\n0\n");
     check(readFixtureProfile(legacy_profile).roi_x_mm==0,"legacy profile default ROI");
+    CameraProfile camera;camera.sensor_id="serial test";camera.fx=camera.fy=400;
+    camera.cx=256;camera.cy=212;camera.distortion={.1,.02,.001,.002,.003};
+    check(valid(camera),"camera intrinsics");
+    std::ostringstream camera_stream;check(writeCameraProfile(camera_stream,camera),"camera profile write");
+    std::istringstream camera_input(camera_stream.str());auto restored=readCameraProfile(camera_input);
+    check(restored.sensor_id==camera.sensor_id&&restored.distortion==camera.distortion&&restored.fx==400,"camera profile round trip");
+    auto bad_camera=camera;bad_camera.fx=0;check(!valid(bad_camera),"zero focal length");
+    bad_camera=camera;bad_camera.source="measured";check(!valid(bad_camera),"measured calibration requires date");
+    bad_camera.calibration_date="2025-02-29";check(!valid(bad_camera),"invalid leap date");
+    bad_camera.calibration_date="2024-02-29";check(valid(bad_camera),"valid measured calibration date");
+    auto xyz=unprojectRectified(camera,255.5,211.5,1000);
+    check(xyz&&norm(*xyz-Vec3{0,0,1})<1e-10,"Kinect pixel-center convention");
+    check(!unprojectRectified(camera,10,10,0),"invalid depth");
+    MarkerPixels pixels{10,{{{245.5,201.5},{265.5,201.5},{265.5,221.5},{245.5,221.5}}}};
+    std::vector<float> depth(size_t(camera.width)*camera.height,1000);
+    auto observed=observeMarker(camera,depth,pixels);
+    check(observed&&norm(observed->camera_m-Vec3{0,0,1})<1e-10,"pixel marker to metric camera center");
+    auto skewed=pixels;skewed.corners={{{100,100},{150,100},{140,140},{110,140}}};
+    auto center=markerCenter(camera,skewed);
+    check(center&&std::abs(center->x-125)<1e-9&&std::abs(center->y-125)<1e-9,"projective center not corner average");
+    auto crossed=pixels;std::swap(crossed.corners[1],crossed.corners[2]);
+    check(!markerCenter(camera,crossed),"crossed quadrilateral");
+    depth[212*512+256]=1100;check(!observeMarker(camera,depth,pixels),"depth discontinuity rejected");
+    std::fill(depth.begin(),depth.end(),0);check(!observeMarker(camera,depth,pixels),"missing depth rejected");
+    std::ostringstream pfm;pfm<<"Pf\n512 424\n-1.0\n";
+    for(unsigned y=424;y>0;--y)for(unsigned x=0;x<512;++x)writeFloat(pfm,float(y-1));
+    std::istringstream pfm_in(pfm.str());const auto decoded=readKinectDepthPfm(pfm_in,camera);
+    check(decoded[0]==0&&decoded.back()==423,"bottom-up PFM row order");
+    rejected=false;std::istringstream pfm_truncated(pfm.str().substr(0,pfm.str().size()-1));
+    try{readKinectDepthPfm(pfm_truncated,camera);}catch(const std::runtime_error&){rejected=true;}
+    check(rejected,"truncated PFM rejected");
+    std::string bitmap(54+512*424*4,'\0');
+    auto put32=[&](size_t at,uint32_t v){for(unsigned i=0;i<4;++i)bitmap[at+i]=char(v>>(8*i));};
+    bitmap[0]='B';bitmap[1]='M';put32(2,uint32_t(bitmap.size()));put32(10,54);put32(14,40);
+    put32(18,512);put32(22,uint32_t(-424));bitmap[26]=1;bitmap[28]=32;put32(34,512*424*4);
+    bitmap[56]=char(255);bitmap[bitmap.size()-2]=char(128);
+    std::istringstream bmp_in(bitmap);const auto gray=readRegisteredGray(bmp_in,camera);
+    check(gray.front()==77&&gray.back()==39,"top-down registered BMP and grayscale");
+    rejected=false;bitmap[28]=24;std::istringstream invalid_bmp(bitmap);
+    try{readRegisteredGray(invalid_bmp,camera);}catch(const std::runtime_error&){rejected=true;}
+    check(rejected,"unsupported BMP rejected");
     Fixture invalid=f;invalid.cell_mm=.01;check(!valid(invalid),"bounded grid");
     std::cout<<"ComponentFinder scan coordinate, coverage and I/O tests passed\n";return 0;
   }catch(const std::exception &e){std::cerr<<e.what()<<"\n";return 1;}

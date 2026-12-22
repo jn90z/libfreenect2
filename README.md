@@ -8,7 +8,7 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 
 ## Current development checkpoint
 
-**Last change:** Established this README as the authoritative phase checklist and session handoff; added [AGENTS.md](AGENTS.md) to require updates with every commit.
+**Last change:** Added versioned rectified-depth camera profiles, synchronized viewer frame bundles and a depth-gated pixel-to-metric marker adapter. Added an opt-in OpenCV 4.6.0 ArUco observer and Linux synthetic detector-to-pose CI test; OpenCV is not installed in the local development environment and the new CI build has yet to be verified.
 
 **Last verified code baseline:** [`82872c3`](https://github.com/jn90z/libfreenect2/commit/82872c328a3e76528b5fe70b4462dc6c9ee2e6f2) — geometry-only multi-marker freehand pose fitting, tracking loss/reacquisition, automatic coarse viewpoint classification, independent fixture/ROI coordinates and replay telemetry.
 
@@ -16,7 +16,9 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 | --- | --- |
 | Windows x64 CI | Passed |
 | Linux CI | Passed |
-| Native scan regression tests | Passed |
+| Native scan regression tests | Passed on verified baseline; updated camera/marker core tests passed locally |
+| Latest documentation-only baseline | Windows and Linux passed ([run](https://github.com/jn90z/libfreenect2/actions/runs/50972842866)) |
+| New viewer bundle export and optional OpenCV build | CI pending; physical testing pending |
 | Synthetic serial/prefetched CFSCAN 3 replay equivalence | Passed locally |
 | Live automatic marker detection and reconstruction | Not implemented |
 | Physical Kinect, macro camera and fixture accuracy testing | Pending |
@@ -26,7 +28,7 @@ This is an independent development branch of the modernized [OpenKinect/libfreen
 
 The verified Actions artifact was 2,788,803 bytes (~2.66 MiB compressed, not the installed size). Artifacts expire; use the workflow list to find a newer successful run. This is not a stable release. Passing synthetic and CI tests does not establish measurement accuracy or physical compatibility.
 
-**Next implementation target:** Phase 2 — persistent camera intrinsics/calibration and synchronized RGB/depth marker detection adapter. Implement a testable offline image-to-marker observation path first; then connect it to live capture. Do not assume the existing tracker detects markers in images.
+**Next implementation target:** Phase 2 — verify the optional OpenCV detector and synchronized frame bundle on CI and hardware, validate printed fixture marker size/distance and calibration residuals, then connect a bounded native live capture worker. The optional detector operates on recorded bundles only; live tracking and ChArUco calibration remain open.
 
 ## Development roadmap and TODOs
 
@@ -59,9 +61,11 @@ A checked item indicates an implemented scope backed by code or documented verif
 
 ### Phase 2 — Automatic calibrated acquisition and freehand tracking (next)
 
-- [ ] Define durable per-camera profiles: sensor identity, image dimensions, intrinsics, distortion and calibration revision/date.
-- [ ] Integrate OpenCV ArUco/ChArUco recognition with measured marker IDs and a known dictionary, using reproducibly pinned dependencies.
-- [ ] Convert synchronized color/depth detections into measured depth-camera correspondences (or calibrated image pose with correct extrinsics); quality-gate reprojection and metric residuals.
+- [x] Define durable rectified-depth camera profiles: sensor identity, image dimensions, intrinsics, raw distortion provenance, pixel-center convention and calibration revision/date (factory date and legacy replay serial may be unknown).
+- [x] Add same-retained-frame bundle export: registered color BMP, undistorted depth PFM, PLY, factory camera profile and completion marker (native Windows build/hardware validation pending).
+- [x] Implement and locally regression-test rectified marker-pixel to metric 3D center conversion, rejecting missing, discontinuous or poorly supported depth.
+- [ ] Verify new optional OpenCV 4.6.0 ArUco observer and synthetic CI test; initial dictionary is explicitly DICT_4X4_1000. Add ChArUco calibration and dictionary metadata/configuration when validated.
+- [ ] Physically validate synchronized registered-color/depth detections as metric correspondences, including perspective, range, glare and reprojection checks; extend to calibrated color/macro pose with correct extrinsics.
 - [ ] Prove the detector-to-pose path with synthetic/recorded fixtures, including partial visibility, glare, oblique views, missing markers and wrong correspondence.
 - [ ] Implement a native capture/replay interface with immutable frame buffers, timestamps, source IDs, calibration version and registration status.
 - [ ] Connect live Kinect capture directly to ComponentFinder; allow freehand movement, changing distance and orientation without a fixed camera.
@@ -153,7 +157,7 @@ Examples (run in the extracted folder; paths are placeholders):
 .\Index-ComponentModels.ps1 -Root 'C:\Program Files\DipTrace\models3d' -Source 'DipTrace local library' -OutputTsv 'C:\PrivateScans\diptrace-models.tsv'
 ```
 
-The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 is not an automatic image detector or live reconstruction pipeline. CLI outputs are observed registered points and planar coverage, not a watertight model or a completed BOM.
+The capture launcher opens two separate apps today; images are manually imported. The scan CLI supports CFSCAN 1/2 (manual anchors) and CFSCAN 3 (externally identified metric marker observations) with reusable CFFIXTURE profiles. CFSCAN 3 consumes marker observations, not images. The optional, separately built ComponentFinderObserve detects ArUco markers in complete same-frame viewer bundles and emits CFSCAN 3 rows; the standard portable ZIP does not yet include it. Live reconstruction is not implemented. CLI outputs are observed registered points and planar coverage, not a watertight model or a completed BOM.
 
 The Windows package bundles user-mode dependencies, not Windows system USB drivers. There is no required runtime downloader, installer, Kinect SDK, Python or development toolchain. Driver setup can require administrator access. See [portable and driver setup](PORTABLE.md).
 
@@ -177,6 +181,8 @@ Before resuming:
 | `examples/component_finder/project.h` | Component identities, observations, calibration and BOM |
 | `examples/component_finder/catalog.h`, `model_library.h` | SQLite catalog, local CAD inventory and ranked matching |
 | `examples/component_finder/fixture_profile.h`, `pose_tracking.h` | Persistent gauge/ROI and rigid multi-marker pose tracking |
+| `examples/component_finder/camera_profile.h`, `camera_io.h`, `marker_observation.h` | Versioned camera calibration, strict bundle decoders and depth-gated pixel-to-metric conversion |
+| `examples/component_finder/ComponentFinderObserve.cpp`, `aruco_observer.h` | Optional pinned OpenCV offline detector; emits CFSCAN 3 rows |
 | `examples/component_finder/scan_session.h`, `scan_io.h` | Bounded registered cloud, planar coverage, manifests and evidence exports |
 | `examples/component_finder/ComponentFinderScan.cpp` | Offline scan CLI and hardware/performance diagnostics |
 | `tests/`, `.github/workflows/modern-build.yml` | Regression tests, portable build and CI |
@@ -187,4 +193,4 @@ Additional documentation: [Kinect portable guide](PORTABLE.md), [engineering arc
 
 This independent fork preserves upstream OpenKinect contributors, copyright notices, [CONTRIB](CONTRIB), [Apache 2.0](APACHE20) and [GPL 2.0](GPL2) license texts. The original dual-license terms (Apache 2.0 or GPL 2.0 as applicable to the source) remain unchanged. Bundled third-party and Microsoft runtime components retain their own terms and notices. See [CREDITS.md](CREDITS.md) for attribution, academic citations and related projects.
 
-Planned OpenCV, Open3D, Open CASCADE and Tesseract integrations are not claimed as shipped dependencies. Review license/redistribution terms and credit upstream software and research as each is integrated. DipTrace and other third-party models are operator-provided local references, not bundled assets. ComponentFinder is not an official Microsoft, DipTrace or OpenKinect release.
+OpenCV 4.6.0 is used by the opt-in experimental observer (not in the standard portable ZIP); Open3D, Open CASCADE and Tesseract are planned, not shipped dependencies. Review license/redistribution terms and credit upstream software and research as each is integrated. DipTrace and other third-party models are operator-provided local references, not bundled assets. ComponentFinder is not an official Microsoft, DipTrace or OpenKinect release.

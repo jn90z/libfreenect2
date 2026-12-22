@@ -97,6 +97,24 @@ if(MINGW)
 endif()
 install(TARGETS ComponentFinderScan DESTINATION bin)
 
+# Optional experimental native marker adapter, isolated from the portable
+# baseline. Pin the API version used in CI; do not bundle OpenCV DLLs yet.
+option(COMPONENT_FINDER_OPENCV "Build experimental OpenCV marker observer" OFF)
+if(COMPONENT_FINDER_OPENCV)
+  find_package(OpenCV 4.6.0 EXACT REQUIRED COMPONENTS core imgproc aruco)
+  add_executable(ComponentFinderObserve component_finder/ComponentFinderObserve.cpp
+    component_finder/camera_profile.h component_finder/camera_io.h
+    component_finder/marker_observation.h component_finder/aruco_observer.h)
+  target_compile_features(ComponentFinderObserve PRIVATE cxx_std_17)
+  target_include_directories(ComponentFinderObserve PRIVATE ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(ComponentFinderObserve PRIVATE ${OpenCV_LIBS})
+  if(MINGW)
+    target_link_options(ComponentFinderObserve PRIVATE -municode)
+  endif()
+  # No install rule until Windows dependency and notice packaging is validated.
+endif()
+
+
 IF(WIN32)
   find_package(Threads REQUIRED)
   find_package(zstd 1.4 CONFIG REQUIRED)
@@ -105,7 +123,7 @@ IF(WIN32)
   else()
     set(recording_zstd zstd::libzstd_static)
   endif()
-  add_executable(KinectV2Viewer WIN32 KinectV2Viewer.cpp frame_view.h snapshot_bmp.h data_export.h point_cloud.h measurement.h recording.h playback.h stream_health.h capture_settings.h viewer_preferences.h recycle_pool.h preview_builder.h preview_budget.h)
+  add_executable(KinectV2Viewer WIN32 KinectV2Viewer.cpp frame_view.h snapshot_bmp.h data_export.h point_cloud.h measurement.h recording.h playback.h stream_health.h capture_settings.h viewer_preferences.h recycle_pool.h preview_builder.h preview_budget.h component_finder/camera_profile.h component_finder/camera_io.h)
   target_compile_features(KinectV2Viewer PRIVATE cxx_std_17)
   target_link_libraries(KinectV2Viewer PRIVATE ${freenect2_LIBRARIES} Threads::Threads user32 gdi32 comdlg32 comctl32 ${recording_zstd})
   if(TARGET zstd::libzstd_shared)

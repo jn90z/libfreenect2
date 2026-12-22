@@ -20,6 +20,7 @@
 #include "capture_settings.h"
 #include "viewer_preferences.h"
 #include "preview_builder.h"
+#include "component_finder/camera_io.h"
 #include <sstream>
 #include <iomanip>
 #include <array>
@@ -53,6 +54,7 @@ constexpr UINT snapshot_registered_id = 204;
 constexpr UINT snapshot_raw_depth_id = 205;
 constexpr UINT snapshot_undistorted_id = 206;
 constexpr UINT snapshot_cloud_id = 207;
+constexpr UINT snapshot_component_bundle_id = 208;
 constexpr int backend_id = 105;
 constexpr int cloud_id = 106;
 constexpr int reset_view_id = 107;
@@ -254,7 +256,7 @@ private:
     // reused for the entire capture session to avoid per-frame allocations.
     const auto ir_params = device->getIrCameraParams();
     const auto color_params = device->getColorCameraParams();
-    PreviewBuilder builder(ir_params, color_params);
+    PreviewBuilder builder(ir_params, color_params, serial);
     std::ofstream recording_file;
     const bool recording_requested = !path.empty();
     if (recording_requested)
@@ -781,6 +783,31 @@ void selectPreferredBackend(Window &state)
       found == state.backends.end() ? 0 : static_cast<int>(found-state.backends.begin()), 0);
 }
 
+// Save one retained frame as a local, provenance-preserving dataset. The
+// final completion marker is written only after all files have closed.
+bool writeComponentBundle(const std::filesystem::path &path,const Preview &preview)
+{
+  using namespace component_finder::scan;
+  CameraProfile camera;
+  camera.sensor_id=preview.sensor_id;
+  camera.fx=preview.ir.fx;camera.fy=preview.ir.fy;
+  camera.cx=preview.ir.cx;camera.cy=preview.ir.cy;
+  camera.distortion={preview.ir.k1,preview.ir.k2,preview.ir.p1,preview.ir.p2,preview.ir.k3};
+  if(!valid(camera)||preview.undistorted_depth.size()!=depth_pixels||
+     preview.images[3].width!=depth_width||preview.images[3].height!=depth_height||
+     preview.images[3].pixels.size()!=depth_pixels||!std::filesystem::create_directory(path))return false;
+  const auto write=[&](const char *name,auto emit){
+    std::ofstream out(path/name,std::ios::binary);
+    if(!out||!emit(out))return false;
+    out.close();return bool(out);
+  };
+  return write("camera.cfcamera",[&](auto &out){return writeCameraProfile(out,camera);})&&
+    write("registered.bmp",[&](auto &out){return writeBmp(out,preview.images[3]);})&&
+    write("undistorted.pfm",[&](auto &out){return writeDepthPfm(out,preview.undistorted_depth);})&&
+    write("cloud.ply",[&](auto &out){return writePointCloudPly(out,preview.undistorted_depth,preview.images[3],preview.ir,preview.color);})&&
+    write("complete.txt",[](auto &out){out<<"CFBUNDLE 1\n";return bool(out);});
+}
+
 void saveSnapshot(HWND hwnd, const Window &state)
 {
   const auto preview = state.measurement_preview ? state.measurement_preview : state.preview; // Freeze the displayed frame for export.
@@ -798,14 +825,16 @@ void saveSnapshot(HWND hwnd, const Window &state)
               snapshot_undistorted_id, "Undistorted depth (float PFM)");
   AppendMenuA(menu, MF_STRING | (preview->undistorted_depth.empty() ? MF_GRAYED : MF_ENABLED),
               snapshot_cloud_id, "Colored point cloud (PLY)");
+  AppendMenuA(menu, MF_STRING | (preview->undistorted_depth.empty() || preview->images[3].pixels.empty() ? MF_GRAYED : MF_ENABLED),
+              snapshot_component_bundle_id, "ComponentFinder frame bundle (new folder)");
   RECT anchor{};
   GetWindowRect(state.save, &anchor);
   const UINT selection = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY,
                                         anchor.left, anchor.bottom, 0, hwnd, nullptr);
   DestroyMenu(menu);
-  if (selection < snapshot_color_id || selection > snapshot_cloud_id) return;
+  if (selection < snapshot_color_id || selection > snapshot_component_bundle_id) return;
   const size_t index = selection - snapshot_color_id;
-  const wchar_t *defaults[] = {L"kinect-color.bmp", L"kinect-depth-preview.bmp", L"kinect-infrared-preview.bmp", L"kinect-registered.bmp", L"kinect-depth-mm.pfm", L"kinect-undistorted-mm.pfm", L"kinect-cloud.ply"};
+  const wchar_t *defaults[] = {L"kinect-color.bmp", L"kinect-depth-preview.bmp", L"kinect-infrared-preview.bmp", L"kinect-registered.bmp", L"kinect-depth-mm.pfm", L"kinect-undistorted-mm.pfm", L"kinect-cloud.ply", L"kinect-frame.cfbundle"};
   wchar_t path[32768]{};
   std::wcsncpy(path, defaults[index], sizeof(path) / sizeof(path[0]) - 1);
   OPENFILENAMEW dialog{};
@@ -813,15 +842,22 @@ void saveSnapshot(HWND hwnd, const Window &state)
   dialog.hwndOwner = hwnd;
   const bool pfm = selection == snapshot_raw_depth_id || selection == snapshot_undistorted_id;
   const bool ply = selection == snapshot_cloud_id;
-  dialog.lpstrFilter = pfm ? L"Float depth map (*.pfm)\0*.pfm\0\0" :
+  const bool bundle=selection==snapshot_component_bundle_id;
+  dialog.lpstrFilter = bundle ? L"New frame bundle (*.cfbundle)\0*.cfbundle\0\0" : pfm ? L"Float depth map (*.pfm)\0*.pfm\0\0" :
       ply ? L"Point cloud (*.ply)\0*.ply\0\0" : L"Bitmap image (*.bmp)\0*.bmp\0\0";
   dialog.lpstrFile = path;
   dialog.nMaxFile = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
   dialog.lpstrDefExt = pfm ? L"pfm" : ply ? L"ply" : L"bmp";
-  dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | (bundle ? 0 : OFN_OVERWRITEPROMPT);
+  if (bundle)dialog.lpstrDefExt=L"cfbundle";
   if (!GetSaveFileNameW(&dialog)) return;
   try
   {
+    if(bundle){
+      if(!writeComponentBundle(std::filesystem::path(path),*preview))
+        MessageBoxA(hwnd,"Could not save frame bundle. Select a new folder name; incomplete bundles must not be used.","Snapshot",MB_OK|MB_ICONERROR);
+      return;
+    }
     std::ofstream output(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
     bool written = false;
     if (output)

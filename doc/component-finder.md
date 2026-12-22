@@ -107,3 +107,15 @@ rigid poses, assigns viewpoint IDs and records acquisition/loss/reacquisition
 in `pose_events.csv`. It rejects frames without a reliable pose instead of
 reusing stale alignment. This is a geometry-only freehand tracking foundation,
 not yet live marker detection. See the [engineering architecture](component-finder-architecture.md#freehand-registration-foundation-cffixture-2--cfscan-3).
+
+### Same-frame acquisition bundle
+
+Use KinectV2Viewer's Snapshot > **ComponentFinder frame bundle (new folder)**
+to save a matched registered image, undistorted depth, point cloud and
+factory camera profile for the currently retained preview. Choose a new
+folder; an incomplete bundle without its final completion marker is not usable.
+This is the preferred recorded-frame input for the optional OpenCV 4.6.0
+`ComponentFinderObserve` source-build target, which detects printed
+DICT_4X4_1000 marker IDs and emits a CFSCAN 3 row. The observer is not bundled
+in the standard portable ZIP; CI and hardware validation are pending.
+See [camera profiles and bundle format](component-finder-architecture.md#camera-profiles-and-synchronized-frame-bundles-phase-2).
