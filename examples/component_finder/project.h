@@ -14,6 +14,7 @@
 #include <vector>
 #include <optional>
 #include <utility>
+#include <functional>
 
 namespace component_finder {
 constexpr int max_dimension = 20000;
@@ -171,7 +172,8 @@ inline std::string csvCell(std::string s) {
   std::string q="\""; for(char c:s) { if(c=='"') q+='"'; q+=c; } return q+'"';
 }
 inline std::string number(double d) { std::ostringstream out; out.imbue(std::locale::classic()); out<<std::setprecision(8)<<d; return out.str(); }
-inline bool exportBom(std::ostream &out,const Project &p) {
+inline bool exportBom(std::ostream &out,const Project &p,
+    const std::function<std::string(Dimensions,const std::string&)> &catalogHint = {}) {
   if(!validProject(p)) return false;
   out<<"Component ID,Reference,Side,Quantity,Type,Marking,Manufacturer,MPN,Identification,Length mm,Width mm,Package hint,Resistor ohms hint,Observations,Notes\r\n";
   for(size_t k=0;k<p.components.size();++k) {
@@ -185,7 +187,7 @@ inline bool exportBom(std::ostream &out,const Project &p) {
     out<<k+1<<','<<csvCell(c.refdes)<<','<<(p.images[c.observations.front().image].side==Side::top?"Top":"Bottom")
        <<",1,"<<csvCell(c.kind)<<','<<csvCell(c.marking)<<','<<csvCell(c.manufacturer)<<','<<csvCell(c.mpn)<<','
        <<(c.verified?"Verified by user":c.mpn.empty()?"Unknown":"Candidate")<<','
-       <<(d?number(d->length):"")<<','<<(d?number(d->width):"")<<','<<csvCell(d&&passive?packageHint(*d):"")<<','
+       <<(d?number(d->length):"")<<','<<(d?number(d->width):"")<<','<<csvCell(d?(catalogHint?catalogHint(*d,c.kind):passive?packageHint(*d):""):"")<<','
        <<(ohms?number(*ohms):"")<<','<<c.observations.size()<<','<<csvCell(c.notes)<<"\r\n";
   }
   return bool(out);

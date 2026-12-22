@@ -163,3 +163,7 @@ $RECYCLE.BIN/
 # Portable viewer user settings and private sensor recordings
 KinectV2Viewer.settings
 *.k2rec
+
+# Private ComponentFinder data (never commit customer inspection data)
+*.cfproj
+ComponentFinder.catalog.sqlite3*

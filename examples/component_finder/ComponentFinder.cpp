@@ -8,6 +8,8 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include "project.h"
+#include "catalog.h"
+#include <memory>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -18,12 +20,13 @@ namespace {
 using namespace component_finder;
 using Microsoft::WRL::ComPtr;
 enum Id { import_id=100, prev_id,next_id,cal_id,new_id,evidence_id,save_id,load_id,export_id,
-  side_id,scale_id,list_id,ref_id,kind_id,mark_id,mfr_id,mpn_id,notes_id,verified_id,apply_id,fit_id };
+  side_id,scale_id,list_id,ref_id,kind_id,mark_id,mfr_id,mpn_id,notes_id,verified_id,apply_id,fit_id,learn_id,package_id,import_catalog_id };
 enum class Mode { add,evidence,calibrate };
 constexpr size_t none=static_cast<size_t>(-1);
 struct State {
+  std::unique_ptr<Catalog> catalog;
   Project project; size_t image=none, selected=none; std::vector<uint32_t> pixels;
-  HWND window{},list{},ref{},kind{},mark{},mfr{},mpn{},notes{},verified{},scale{},side{},status{},hint{};
+  HWND window{},list{},ref{},kind{},mark{},mfr{},mpn{},notes{},verified{},scale{},side{},status{},hint{},package{};
   RECT canvas{}; double zoom=1,offset_x=0,offset_y=0;
   bool dragging=false,panning=false,dirty=false; POINT start{},last{};
   Mode mode=Mode::add;
@@ -90,13 +93,24 @@ std::string summary(const State &s,const Component &c) {
   for(const auto &o:c.observations) if(dimensions(s.project,o)&&(!best||uint64_t(o.box.w)*o.box.h>uint64_t(best->box.w)*best->box.h)) best=&o;
   std::string msg=std::to_string(c.observations.size())+" observation(s)";
   if(best) { auto d=*dimensions(s.project,*best); msg+=" | "+number(d.length)+" x "+number(d.width)+" mm";
-    if(c.kind=="Resistor"||c.kind=="Capacitor") { auto p=packageHint(d); if(!p.empty()) msg+=" | Package hint: "+p; }
+    if(s.catalog) {
+      try {
+        auto candidates=s.catalog->match(d,c.kind=="Unknown"?"":c.kind);
+        if(!candidates.empty()) {
+          msg+="\r\nSize candidates:";
+          for(const auto &candidate:candidates) msg+=" "+candidate.kind+" "+candidate.package+";";
+        }
+        msg+="\r\nLocal references: "+std::to_string(s.catalog->sampleCount());
+      } catch(...) { msg+=" | Catalog unavailable"; }
+    } else if(c.kind=="Resistor"||c.kind=="Capacitor") { auto p=packageHint(d); if(!p.empty()) msg+=" | Package hint: "+p; }
   } else msg+=" | Calibrate photo for dimensions";
   if(c.kind=="Resistor") if(auto v=resistorOhms(c.marking)) msg+=" | "+number(*v)+" ohms (marking hint)";
   return msg;
 }
 void select(State &s,size_t n) {
+  const auto previous=s.selected;
   s.selected=n<s.project.components.size()?n:none;
+  if(previous!=s.selected)set(s.package,"");
   Component empty; const auto &c=s.selected==none?empty:s.project.components[n];
   set(s.ref,c.refdes);set(s.kind,c.kind);set(s.mark,c.marking);set(s.mfr,c.manufacturer);set(s.mpn,c.mpn);set(s.notes,c.notes);
   SendMessageW(s.verified,BM_SETCHECK,c.verified?BST_CHECKED:BST_UNCHECKED,0);
@@ -192,13 +206,52 @@ void command(State &s,int id,int notification) {
     case new_id:s.mode=Mode::add;status(s,"Draw a rectangle around an individual component body.");break;
     case evidence_id:s.mode=Mode::evidence;status(s,"Select an existing component, then draw its body in another photo.");break;
     case apply_id:status(s,"Component details saved in project. Save project to persist.");break;
+    case import_catalog_id: {
+      if(!s.catalog){status(s,"Local catalog unavailable.");break;}
+      auto path=choose(s.window,false,L"Package catalog TSV\0*.tsv\0");
+      if(path.empty())break;
+      try {
+        std::ifstream input(path,std::ios::binary);
+        if(!input)throw std::runtime_error("Cannot open catalog file");
+        auto count=s.catalog->importTemplates(input);select(s,s.selected);
+        status(s,"Imported "+std::to_string(count)+" new public package templates. No data sent.");
+      }catch(const std::exception &e){status(s,std::string("Catalog import rejected: ")+e.what());}
+      break;
+    }
+    case learn_id: {
+      if(!s.catalog||s.selected==none||s.image==none||s.pixels.empty()) {status(s,"Select a component in a loaded image first.");break;}
+      const auto &c=s.project.components[s.selected];
+      const auto package=utf8(readText(s.package));
+      if(c.kind.empty()||c.kind=="Unknown"||package.empty()){status(s,"Enter a known type and verified package label before saving reference.");break;}
+      const auto observation=std::find_if(c.observations.rbegin(),c.observations.rend(),[&](const Observation&o){return o.image==s.image;});
+      if(observation==c.observations.rend()||!dimensions(s.project,*observation)){status(s,"A calibrated observation in the current image is required.");break;}
+      const auto prompt=wide("Save an engineer-approved local reference for "+c.kind+" "+package+"? This does not verify a manufacturer part number.");
+      if(MessageBoxW(s.window,prompt.c_str(),L"Save local reference",MB_YESNO|MB_ICONQUESTION)!=IDYES)break;
+      const auto &b=observation->box;const auto &im=s.project.images[s.image];
+      const double factor=std::min(1.0,128.0/std::max(b.w,b.h));
+      const int cw=std::max(1,int(b.w*factor)),ch=std::max(1,int(b.h*factor));
+      std::vector<uint32_t> crop(size_t(cw)*ch);
+      for(int y=0;y<ch;++y)for(int x=0;x<cw;++x)crop[size_t(y)*cw+x]=s.pixels[size_t(b.y+y*b.h/ch)*im.width+b.x+x*b.w/cw];
+      if(s.catalog->learn(c.kind,package,*dimensions(s.project,*observation),cw,ch,crop))status(s,"Reference crop and calibrated geometry saved locally.");
+      else status(s,"Duplicate or invalid reference; nothing added.");
+      select(s,s.selected);break;
+    }
     case save_id:case export_id: {
       bool save=id==save_id;
       auto path=choose(s.window,true,save?L"ComponentFinder project\0*.cfproj\0":L"CSV BOM\0*.csv\0",save?L"cfproj":L"csv");
       if(path.empty()) break;
       std::ostringstream out;
       if(!save) out<<"\xef\xbb\xbf"; // UTF-8 BOM for desktop spreadsheets.
-      if(!(save?saveProject(out,s.project):exportBom(out,s.project))||(save&&out.str().size()>max_project_bytes)||!writeFile(path,out.str())) {
+      const auto hint=[&](Dimensions d,const std::string &kind) {
+        if(!s.catalog)return (kind=="Resistor"||kind=="Capacitor")?packageHint(d):std::string{};
+        std::string result;
+        for(const auto &candidate:s.catalog->match(d,kind=="Unknown"?"":kind)) {
+          if(!result.empty())result+="; ";
+          result+=candidate.kind+" "+candidate.package;
+        }
+        return result;
+      };
+      if(!(save?saveProject(out,s.project):exportBom(out,s.project,hint))||(save&&out.str().size()>max_project_bytes)||!writeFile(path,out.str())) {
         status(s,"Could not write file.");break;
       }
       if(save) s.dirty=false;
@@ -229,7 +282,9 @@ void layout(State &s) {
     MoveWindow(GetDlgItem(s.window,entry.first+1000),right,263+row*31,105,24,TRUE);
   }
   MoveWindow(s.verified,right,450,350,25,TRUE);MoveWindow(GetDlgItem(s.window,apply_id),right,480,350,28,TRUE);
-  MoveWindow(s.hint,right,515,350,90,TRUE);MoveWindow(s.status,10,std::max(0L,r.bottom-29),std::max(0L,r.right-20),25,TRUE);
+  MoveWindow(GetDlgItem(s.window,package_id+1000),right,515,105,24,TRUE);MoveWindow(s.package,right+110,512,120,25,TRUE);
+  MoveWindow(GetDlgItem(s.window,learn_id),right+235,512,115,25,TRUE);
+  MoveWindow(s.hint,right,545,350,115,TRUE);MoveWindow(s.status,10,std::max(0L,r.bottom-29),std::max(0L,r.right-20),25,TRUE);
   fit(s);InvalidateRect(s.window,nullptr,TRUE);
 }
 void paint(State &s) {
@@ -280,7 +335,8 @@ LRESULT CALLBACK wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         control(*s,L"BUTTON",L"Attach evidence",evidence_id,140,43,125,25);
         control(*s,L"STATIC",L"Known mm:",0,275,47,80,20);s->scale=control(*s,L"EDIT",L"10",scale_id,360,43,80,25,WS_BORDER|ES_AUTOHSCROLL);
         control(*s,L"BUTTON",L"Calibrate",cal_id,450,43,105,25);
-        control(*s,L"STATIC",L"Wheel: zoom | Right-drag: pan",0,570,47,320,22);
+        control(*s,L"BUTTON",L"Import catalog",import_catalog_id,565,43,125,25);
+        control(*s,L"STATIC",L"Wheel: zoom | Right-drag: pan",0,700,47,250,22);
         s->list=control(*s,L"LISTBOX",L"",list_id,0,0,1,1,WS_BORDER|WS_VSCROLL|LBS_NOTIFY);
         const wchar_t *labels[]={L"Ref. designator",L"Type",L"Marking",L"Manufacturer",L"MPN",L"Notes"};
         HWND *fields[]={&s->ref,&s->kind,&s->mark,&s->mfr,&s->mpn,&s->notes};
@@ -289,12 +345,16 @@ LRESULT CALLBACK wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
           if(!*fields[i]) return -1;SendMessageW(*fields[i],EM_SETLIMITTEXT,1024,0);}
         s->verified=control(*s,L"BUTTON",L"Manufacturer and MPN verified by engineer",verified_id,0,0,1,1,BS_AUTOCHECKBOX);
         control(*s,L"BUTTON",L"Apply details",apply_id,0,0,1,1);
+        control(*s,L"STATIC",L"Known package",package_id+1000,0,0,1,1);
+        s->package=control(*s,L"EDIT",L"",package_id,0,0,1,1,WS_BORDER|ES_AUTOHSCROLL);
+        if(s->package)SendMessageW(s->package,EM_SETLIMITTEXT,128,0);
+        control(*s,L"BUTTON",L"Learn reference",learn_id,0,0,1,1);
         s->hint=control(*s,L"STATIC",L"",0,0,0,1,1);s->status=control(*s,L"STATIC",L"",0,0,0,1,1);
-        if(!s->list||!s->scale||!s->side||!s->hint||!s->status||!s->verified)return -1;
-        layout(*s);select(*s,none);status(*s,"ComponentFinder preview | Import a calibrated photo; type Resistor or Capacitor for package hints.");return 0;
+        if(!s->list||!s->scale||!s->side||!s->hint||!s->status||!s->verified||!s->package)return -1;
+        layout(*s);select(*s,none);status(*s,"ComponentFinder preview | Import a calibrated photo; calibrate for local package candidates.");return 0;
       }
       case WM_SIZE:layout(*s);return 0;
-      case WM_GETMINMAXINFO:reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize={980,680};return 0;
+      case WM_GETMINMAXINFO:reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize={980,760};return 0;
       case WM_COMMAND:command(*s,LOWORD(w),HIWORD(w));return 0;
       case WM_LBUTTONDOWN:case WM_RBUTTONDOWN: {
         POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
@@ -328,10 +388,22 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR command,int show) {
   wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
   if(!RegisterClassW(&wc)){CoUninitialize();return 2;}
   State state;
+  const bool self_test=command&&std::string(command)=="--self-test";
+  try {
+    if(self_test)state.catalog=std::make_unique<Catalog>(":memory:");
+    else {
+      wchar_t module[32768]{};
+      DWORD n=GetModuleFileNameW(nullptr,module,DWORD(std::size(module)));
+      if(!n||n>=std::size(module))throw std::runtime_error("Cannot locate executable directory");
+      auto path=std::filesystem::path(module).parent_path()/L"ComponentFinder.catalog.sqlite3";
+      state.catalog=std::make_unique<Catalog>(utf8(path.wstring()));
+    }
+  }catch(...){if(self_test){CoUninitialize();return 5;}}
   HWND window=CreateWindowW(wc.lpszClassName,L"ComponentFinder - PCB inspection",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
       CW_USEDEFAULT,CW_USEDEFAULT,1280,800,nullptr,nullptr,instance,&state);
   if(!window){CoUninitialize();return 3;}
-  if(command&&std::string(command)=="--self-test"){DestroyWindow(window);CoUninitialize();return 0;}
+  if(self_test){DestroyWindow(window);CoUninitialize();return 0;}
+  if(!state.catalog)status(state,"Local catalog unavailable; use a writable portable folder. Inspection still works.");
   ShowWindow(window,show);UpdateWindow(window);MSG msg{};BOOL ret;
   while((ret=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
   CoUninitialize();return ret==-1?4:int(msg.wParam);
