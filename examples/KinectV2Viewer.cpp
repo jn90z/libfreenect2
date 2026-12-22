@@ -667,10 +667,15 @@ std::string measurementStatus(const Window &state, bool running, const std::stri
     const auto &a = state.measurement->first();
     const auto &b = state.measurement->second();
     if (!a) out << "Click registered color to select point A.";
-    else if (!b) out << "A: Z " << a->z*1000 << " mm, range " << a->rangeMm()
-                     << " mm | Select point B.";
-    else out << "A Z/range: " << a->z*1000 << "/" << a->rangeMm() << " mm | B: "
-             << b->z*1000 << "/" << b->rangeMm() << " mm | Distance " << distanceMm(*a,*b) << " mm";
+    else {
+      const auto xyz=[&](const MeasurementPoint &p){
+        out<<std::setprecision(4)<<p.x<<" "<<p.y<<" "<<p.z<<std::setprecision(1);
+      };
+      out<<"A XYZ (m): ";xyz(*a);out<<" | Range "<<a->rangeMm()<<" mm";
+      if(!b)out<<" | Select point B.";
+      else {out<<"\r\nB XYZ (m): ";xyz(*b);out<<" | Range "<<b->rangeMm()
+           <<" mm | Distance "<<distanceMm(*a,*b)<<" mm";}
+    }
   }
   return out.str();
 }

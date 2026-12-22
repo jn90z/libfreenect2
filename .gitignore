@@ -172,3 +172,7 @@ ComponentFinder.catalog.sqlite3*
 /componentfinder-data/
 /componentfinder-models/
 *.model-inventory.tsv
+
+# ComponentFinder private scan manifests and capture outputs
+*.cfscan
+/componentfinder-scans/

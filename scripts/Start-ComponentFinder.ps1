@@ -1,8 +1,17 @@
 # Launch the portable engineering tool; optionally open the existing Kinect acquisition viewer.
 [CmdletBinding()]
-param([switch]$Capture)
+param([switch]$Capture,[string]$ScanManifest,[string]$ScanOutput)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+# A repeatable offline scan runs without launching the GUI or Kinect.
+if ($ScanManifest -or $ScanOutput) {
+    if ($Capture -or !$ScanManifest -or !$ScanOutput) { throw 'Use -ScanManifest and -ScanOutput together, without -Capture.' }
+    $scan=Join-Path $PSScriptRoot 'ComponentFinderScan.exe'
+    if (!(Test-Path -LiteralPath $scan -PathType Leaf)) { throw 'ComponentFinderScan.exe is missing.' }
+    & $scan $ScanManifest $ScanOutput
+    if ($LASTEXITCODE -ne 0) { throw "ComponentFinderScan failed with exit code $LASTEXITCODE." }
+    return
+}
 $exe=Join-Path $PSScriptRoot 'ComponentFinder.exe'
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Extract the portable build and run this script beside ComponentFinder.exe.'}
 if ($Capture) {

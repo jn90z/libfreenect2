@@ -49,6 +49,7 @@ jobs:
           Copy-Item APACHE20,GPL2,CONTRIB,CREDITS.md portable/licenses/
           Copy-Item PORTABLE.md portable/README.md
           Copy-Item doc/component-finder.md portable/COMPONENT-FINDER.md
+          Copy-Item doc/component-finder-architecture.md portable/ENGINEERING-ROADMAP.md
           Copy-Item scripts/Verify-Portable.ps1,scripts/Index-ComponentModels.ps1,scripts/Start-ComponentFinder.ps1 portable/
           foreach ($dll in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
             if (!(Test-Path "portable/$dll")) { throw "Missing app-local runtime: $dll" }
@@ -65,7 +66,7 @@ jobs:
               Copy-Item -LiteralPath $copyright -Destination "portable/licenses/vcpkg/$($port.Name).txt"
             }
           }
-          foreach ($file in @('KinectV2Viewer.exe','ComponentFinder.exe','Protonect.exe','freenect2.dll','libusb-1.0.dll','turbojpeg.dll','glfw3.dll','sqlite3.dll')) {
+          foreach ($file in @('KinectV2Viewer.exe','ComponentFinder.exe','ComponentFinderScan.exe','Protonect.exe','freenect2.dll','libusb-1.0.dll','turbojpeg.dll','glfw3.dll','sqlite3.dll')) {
             if (!(Test-Path "portable/$file" -PathType Leaf)) { throw "Missing portable binary: $file" }
           }
           if (!(Get-ChildItem portable -File -Filter '*zstd*.dll')) { throw 'Missing packaged Zstandard DLL' }
@@ -146,6 +147,8 @@ jobs:
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           Push-Location $root
           try {
+            & ./ComponentFinderScan.exe --help
+            if ($LASTEXITCODE -ne 0) { throw 'ComponentFinderScan help failed' }
             & ./Protonect.exe --list-pipelines
             if ($LASTEXITCODE -ne 0) { throw 'Pipeline enumeration failed' }
             & ./Protonect.exe --help
