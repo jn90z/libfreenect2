@@ -90,6 +90,8 @@ int selfTest(){
      !std::filesystem::is_regular_file(root/"result"/"rescan_cells.csv")||
      !std::filesystem::is_regular_file(root/"result"/"rescan_regions.csv")||
      !std::filesystem::is_regular_file(root/"result"/"rescan_map.bmp")||
+     !std::filesystem::is_regular_file(root/"result"/"mesh_tiles.csv")||
+     state.find("\"mesh_tile_count\": 1,")==std::string::npos||
      state.find("\"rescan_region_count\": ")==std::string::npos||
      state.find("\"mesh_evidence_supported_faces\": 0,")!=std::string::npos||
      state.find("\"mesh_evidence_supported_faces\": ")==std::string::npos||
@@ -112,7 +114,7 @@ int run(const std::vector<std::filesystem::path> &args){
       <<"  [--voxel-mm 0.5..100] [--min-views 2..64] [--max-spread-mm N] [--max-pairs N]\n"
       <<"Offline equal-view surface consensus; derived observed points, not a final model or BOM.\n";
 #ifdef CF_OPEN3D_FUSION
-    std::cout<<"ComponentFinderMesh adds an experimental CPU TSDF mesh (8M voxel cap, at most 256 spatially selected frames).\n";
+    std::cout<<"ComponentFinderMesh adds an experimental CPU TSDF mesh (8M voxels per tile, at most 256 spatially selected frames).\n";
 #endif
     return 0;
   }
@@ -126,7 +128,7 @@ int run(const std::vector<std::filesystem::path> &args){
     PoseTracker tracker(reader.fixture());
 #ifdef CF_OPEN3D_FUSION
     // Validate the requested volume before the expensive first pass.
-    planFusionGrid(reader.fixture().fixture,config.voxel_mm);
+    const auto tile_plan=planFusionTiles(reader.fixture().fixture,config.voxel_mm);
     const FusionFootprintGrid footprint_grid(reader.fixture().fixture);
     std::vector<FusionCandidate> candidates;candidates.reserve(reader.count());
 #endif
@@ -166,18 +168,15 @@ int run(const std::vector<std::filesystem::path> &args){
     if(!counts.supported)throw std::runtime_error("No independently supported measured voxels");
     const auto selection=selectFusionKeyframes(candidates);
     if(selection.indices.empty())throw std::runtime_error("No usable fusion candidates");
-    Open3DFusion fusion(reader.fixture().fixture,config.voxel_mm);
-    for(const auto i:selection.indices){
-      const auto &c=candidates[i];
-      const auto frame=reader.reread(c.ordinal,c.crc,c.frame_index);
-      fusion.add(reader.camera(),frame,c.anchors);
-    }
-    if(fusion.frames()!=selection.indices.size())
-      throw std::runtime_error("Selected frame had no usable fusion pixels");
-    auto mesh=fusion.extract();
+    const MeshEvidenceIndex mesh_evidence(reader.fixture().fixture,model);
+    const auto reconstruction=reconstructTiles(reader.fixture().fixture,reader.camera(),tile_plan,
+      selection.indices.size(),[&](size_t i){
+        const auto &c=candidates[selection.indices[i]];
+        return std::make_pair(reader.reread(c.ordinal,c.crc,c.frame_index),c.anchors);
+      },max_mesh_audit_triangles);
+    const auto &mesh=reconstruction.mesh;
     if(mesh->triangles_.size()>max_mesh_audit_triangles)
       throw std::runtime_error("Mesh audit triangle budget exceeded; use coarser voxel size");
-    const MeshEvidenceIndex mesh_evidence(reader.fixture().fixture,model);
     MeshEvidenceTotals evidence_totals;
     RescanMap rescan(reader.fixture().fixture,model);
 #endif
@@ -223,6 +222,16 @@ int run(const std::vector<std::filesystem::path> &args){
       csv.close();ply.close();
       if(!csv||!ply)throw std::runtime_error("Cannot finish mesh evidence output");
     }
+    write("mesh_tiles.csv",[&](auto &out){
+      out.imbue(std::locale::classic());out<<std::setprecision(10);
+      out<<"tile_index,x_min_mm,y_min_mm,x_max_mm,y_max_mm,volume_voxels,frame_integrations,owned_triangles\n";
+      for(size_t i=0;i<tile_plan.tiles.size();++i){
+        const auto &t=tile_plan.tiles[i];
+        out<<i<<','<<t.x0_mm<<','<<t.y0_mm<<','<<t.x1_mm<<','<<t.y1_mm<<','<<t.grid.voxels<<','
+           <<reconstruction.tile_integrations[i]<<','<<reconstruction.tile_faces[i]<<'\n';
+      }
+      return bool(out);
+    });
     rescan.finalize();
     write("rescan_cells.csv",[&](auto &out){return writeRescanCells(out,rescan);});
     write("rescan_regions.csv",[&](auto &out){return writeRescanRegions(out,rescan);});
@@ -237,7 +246,7 @@ int run(const std::vector<std::filesystem::path> &args){
       out<<"  \"experimental_mesh\": \"experimental_mesh.ply\",\n"
          <<"  \"mesh_backend\": \"Open3D 0.18.0 CPU UniformTSDFVolume\",\n"
          <<"  \"mesh_units\": \"meters\",\n"
-         <<"  \"mesh_frames\": "<<fusion.frames()<<",\n"
+         <<"  \"mesh_frames\": "<<reconstruction.unique_frames<<",\n"
          <<"  \"mesh_candidate_frames\": "<<candidates.size()<<",\n"
          <<"  \"mesh_selection_grid_columns\": "<<footprint_grid.columns<<",\n"
          <<"  \"mesh_selection_grid_rows\": "<<footprint_grid.rows<<",\n"
@@ -246,7 +255,12 @@ int run(const std::vector<std::filesystem::path> &args){
          <<"  \"mesh_selection_observed_view_cells\": "<<selection.observed_view_cells<<",\n"
          <<"  \"mesh_selection_selected_view_cells\": "<<selection.selected_view_cells<<",\n"
          <<"  \"mesh_selection_budget_limited\": "<<(selection.budget_limited?"true":"false")<<",\n"
-         <<"  \"mesh_voxels\": "<<fusion.grid().voxels<<",\n"
+         <<"  \"mesh_voxels\": "<<tile_plan.peak_voxels<<",\n"
+         <<"  \"mesh_tile_count\": "<<tile_plan.tiles.size()<<",\n"
+         <<"  \"mesh_total_tile_voxels\": "<<tile_plan.total_voxels<<",\n"
+         <<"  \"mesh_tile_frame_integrations\": "<<tile_plan.tiles.size()*reconstruction.unique_frames<<",\n"
+         <<"  \"mesh_tiles_csv\": \"mesh_tiles.csv\",\n"
+         <<"  \"mesh_seams_validated\": false,\n"
          <<"  \"mesh_triangles\": "<<mesh->triangles_.size()<<",\n"
          <<"  \"mesh_evidence_csv\": \"mesh_evidence.csv\",\n"
          <<"  \"mesh_evidence_preview\": \"mesh_evidence.ply\",\n"

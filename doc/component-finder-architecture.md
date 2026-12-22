@@ -83,8 +83,9 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Verify full CLI and CPU geometry regression in Linux CI on the verified baseline.
 - [x] Add bounded spatial/view keyframe selection with deterministic quality tie-breaks, verified archive reread and selection audit; core tests and selected-mesh CLI passed on verified baseline.
 - [x] Add bounded per-triangle proximity/support assessment and color-coded centroid PLY; dependency-free and full CLI regression passed on verified baseline.
-- [x] Add offline coarse rescan region prioritization, metric targets and CSV/BMP reports; local regression passed.
-- [ ] Verify updated rescan-enabled mesh CLI CI and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
+- [x] Add offline coarse rescan region prioritization, metric targets and CSV/BMP reports; local and rescan CLI regression passed on verified baseline.
+- [x] Implement bounded overlapping planar TSDF tiles, rectangular audit index and actual SDK long-plane/empty-tile regression.
+- [ ] Verify updated tile-enabled mesh CLI CI and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -567,7 +568,7 @@ release metadata did not publish an independent digest). No SDK is redistributed
 - The uniform cubic grid uses the explicitly requested voxel size, one-voxel
   border, three-voxel signed-distance truncation and a hard 8-million voxel
   limit. At most 256 spatially selected ROI-bearing frames are integrated.
-  Oversized volumes fail rather than silently reducing voxel fidelity; larger
+  Oversized uniform volumes use the bounded tiled path described below, or fail rather than silently reducing voxel fidelity; larger
   archives are selected within the explicit frame budget, with omissions reported. These are
   count caps, not measured peak-memory or runtime guarantees.
 - The mesh is clipped by dropping triangles with any vertex outside the ROI.
@@ -596,10 +597,10 @@ sidewalls are deliberately excluded from the height-error check. This is a
 noise-free software regression, not a physical metrology result.
 
 The full archive-to-mesh test with OpenCV and Open3D passed in Linux CI
-on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI is pending.
+on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI is pending.
 Remaining work: verify updated CLI/Windows SDK, compare mesh
 coordinates against physically calibrated truth, profile CPU and peak memory,
-tile long boards and select spatially diverse keyframes, refine poses, attach
+validate tile seams and improve spatially diverse keyframe selection, refine poses, attach
 per-surface support, and enable a separate validated measured-model handoff.
 GPU integration is deferred until the CPU path has a measured baseline.
 
@@ -682,7 +683,7 @@ surface. Thresholds are provisional; no probability/confidence percentage
 is inferred. The model readiness flags remain false. The dependency-free
 tests cover height separation, signed height voxels, a competing closer
 conflicting centroid, a bridge across missing evidence, area/count reports,
-and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the new rescan CLI CI is pending.
+and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI CI is pending.
 
 
 ### Offline rescan region guidance
@@ -733,3 +734,54 @@ Green means merely no local flag at this coarse resolution. Hidden or
 occluded surfaces can be entirely absent from both mesh and consensus.
 No automatic stop, scan revision merging or live guidance is implemented.
 Physical validation and finer per-surface visibility remain open.
+
+
+### Bounded tiled TSDF reconstruction
+
+When the original uniform cubic grid fits the 8-million-voxel cap, retain
+that path (one tile). Otherwise partition the fixture XY rectangle into
+voxel-aligned half-open cores. Core edge in voxels is the larger of the
+shorter XY dimension and Z-span, clamped to 16–192 voxels. Each core has a
+four-voxel halo on all sides; Z retains the entire configured height
+span. Tile volume resolution is the largest core dimension plus eight and
+is capped at 200 cubed. Vertical tiling is not implemented; excessive height
+or tile count fails without silently relaxing the voxel pitch.
+
+The same selected, checksum-verified frames are reread in archive order
+for each tile; the existing metric ROI depth mask and world-to-camera
+pose remain unchanged. Only one uniform CPU TSDF volume is alive at a
+time. Remove faces outside the fixture and retain overlapping tile faces
+only if the triangle centroid belongs to that tile's half-open core.
+Concatenate the resulting meshes in fixture coordinates and recompute
+normals. Empty tiles remain empty. Halo context reduces intentional
+seam strips, but duplicate/misaligned seam vertices, cracks or overlap
+can remain; no geometric welding or watertightness claim. The shape
+is still experimental. Every frame replay is currently attempted for
+every tile, even if it cannot see that tile; this is bounded but not
+optimized. Future per-tile view selection must preserve halo support.
+
+Limits: 64 tiles, 8M voxels per tile, 256 distinct selected frames,
+2.048 billion potential voxel/frame visits (sum of allocated tile voxels
+times frame count), 2M combined mesh triangles and an 8M-slot rectangular
+evidence lookup. These are deterministic count limits, not measured peak
+RAM, IO or wall-clock guarantees. The combined mesh and measured consensus
+remain in RAM. An oversized job fails with a diagnostic rather than
+coarsening implicitly. The rectangular audit index no longer rejects a
+long narrow fixture merely because its enclosing cube is too large.
+
+For a 1,219.2 x 50 mm fixture, 105 mm height span, 3 mm voxel pitch, the
+planner creates 12 tiles: peak 79,507 voxels, total 954,084. This is a
+planning count, not a measured memory benchmark. The actual official
+Open3D 0.18.0 SDK test uses a 1,100 x 100 mm analytic plane and 5 mm pitch:
+11 tiles, 8,322 triangles, reconstructed heights within one voxel,
+triangles on both sides of every tested centerline seam band, and an
+unobserved end tile stays empty when input depth is masked. The original
+small-board stepped-plane regression also passed. These are synthetic
+geometry checks; physical seam alignment remains unvalidated.
+
+`mesh_tiles.csv` records tile bounds, volume count, frame integration
+passes and owned triangle counts. State JSON retains `mesh_voxels` as
+peak per-tile volume voxel count (unchanged for one tile), adds total tile
+voxels, tile count and tile frame passes; `mesh_frames` remains the unique
+selected-frame count. `mesh_seams_validated` and geometry readiness are false.
+Updated full CLI CI is pending.

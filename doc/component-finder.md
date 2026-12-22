@@ -178,7 +178,7 @@ existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
 then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
 The direct Open3D geometry regression passed locally on the official Linux
-CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the new rescan CLI CI is pending. The normal portable ZIP is
+CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the new tiled CLI CI is pending. The normal portable ZIP is
 unchanged and does not contain this tool. On Linux, the branch CI acquires
 the versioned upstream SDK and validates its pinned SHA-256. This is a
 developer/CI download, never a runtime operator download.
@@ -189,13 +189,13 @@ ComponentFinderMesh result/evidence mesh-result --voxel-mm 5
 
 Only use a finalized private archive. Select a new output folder. In addition
 to the normal measured-consensus reports, this attempts to emit
-`experimental_mesh.ply`, with coordinates in meters. The 8M cubic-grid voxel
-limit rejects oversized volumes. Up to 256 spatially selected frames are
+`experimental_mesh.ply`, with coordinates in meters. Small fixtures use the original single volume; oversized XY fixtures
+are automatically split into overlapping tiles (8M voxels per tile). Up to 256 spatially selected frames are
 integrated, with the complete original archive preserved. `mesh_keyframes.csv`
 reports chosen/omitted candidates and the state JSON reports observed/selected
-coarse cells and view-cell pairs. These ratios are not scan completeness. Long boards may need a
-smaller ROI or explicitly coarser voxel size until tiled reconstruction is
-implemented. The output is an experimental interpolated surface, not verified
+coarse cells and view-cell pairs. These ratios are not scan completeness. Long boards can use the tiled path without silently coarsening.
+A too-tall or overly large job still requires a smaller ROI or explicit
+coarser voxel size. The output is an experimental interpolated surface, not verified
 geometry, not a scan-completeness certificate, and not sufficient for automatic
 part identification. No data is sent out.
 
@@ -227,3 +227,16 @@ local flag, not verified geometry. The reports are local suggestions only;
 live camera navigation, rescan revision merging and scan completeness are
 not implemented. Do not replace the earlier evidence archive when acquiring
 more data.
+
+
+### Long-board reconstruction (experimental)
+
+The mesh CLI automatically chooses multiple overlapping planar volumes if
+the single cube exceeds the voxel limit. `mesh_tiles.csv` reports the
+metric tile bounds, integration passes and owned faces. A previously
+unobserved tile remains empty. The official CPU SDK passed a synthetic
+1.1 m plane test; physical seam accuracy, cracks and weld quality have
+not been validated. No change to the portable Windows package. Tile
+count, potential voxel/frame work, combined mesh triangle and evidence
+grid limits can still require reducing the ROI or selecting coarser
+voxels. Tiling is not an increase in Kinect optical resolution.

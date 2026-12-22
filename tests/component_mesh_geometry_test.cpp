@@ -76,6 +76,50 @@ int main(){
     std::cout<<"Open3D mesh: "<<mesh->vertices_.size()<<" vertices, "<<mesh->triangles_.size()
       <<" triangles; "<<base<<" base and "<<raised<<" raised interior vertices; max error "
       <<max_error<<" mm\n";
+    // Long narrow geometry exceeds the old uniform cubic cap. A flat
+    // analytic plane deliberately spans each adjacent tile boundary.
+    const Fixture long_board{1100,100,10,200,160,5,10,60,5,2,.75};
+    const auto plan=planFusionTiles(long_board,5);
+    check(plan.tiles.size()>1,"long board requires tiles");
+    const AnchorTriplet long_a{{-.55,.05,1},{-.35,.05,1},{-.55,-.11,1}};
+    const AnchorTriplet long_b{{-.50,.05,1},{-.30,.05,1},{-.50,-.11,1}};
+    auto fa=render(long_board,camera,long_a,1),fb=render(long_board,camera,long_b,2);
+    // Remove the raised feature for a uniform plane seam regression.
+    std::fill(fa.depth_mm.begin(),fa.depth_mm.end(),1000.f);
+    std::fill(fb.depth_mm.begin(),fb.depth_mm.end(),1000.f);
+    auto tiled=reconstructTiles(long_board,camera,plan,2,[&](size_t i){
+      return i?std::make_pair(fb,long_b):std::make_pair(fa,long_a);
+    },2000000);
+    check(tiled.unique_frames==2&&tiled.tile_faces.size()==plan.tiles.size(),"tiled replay accounting");
+    check(tiled.mesh->HasVertexColors(),"tile assembly retains vertex colors");
+    for(auto n:tiled.tile_faces)check(n>0,"missing tile plane");
+    for(const auto &v:tiled.mesh->vertices_){
+      check(insideFusionRoi(long_board,{v.x()*1000,v.y()*1000,v.z()*1000}),"tile escaped fixture");
+      check(std::abs(v.z()*1000)<=5,"tile plane height");
+    }
+    // Check a centerline band on each side of every seam contains
+    // reconstructed triangles. This is not a watertight seam guarantee.
+    for(size_t i=1;i<plan.tiles.size();++i){
+      const double seam=plan.tiles[i].x0_mm;
+      if(seam<=0)continue;
+      size_t left=0,right=0;
+      for(const auto &t:tiled.mesh->triangles_){
+        const Eigen::Vector3d c=(tiled.mesh->vertices_[t[0]]+tiled.mesh->vertices_[t[1]]+
+          tiled.mesh->vertices_[t[2]])*(1000.0/3.0);
+        if(c.y()<30||c.y()>70)continue;
+        if(c.x()>=seam-5&&c.x()<seam)++left;
+        if(c.x()>=seam&&c.x()<seam+5)++right;
+      }
+      check(left&&right,"missing seam-adjacent triangles");
+    }
+    // A partial observation must leave empty tiles, not fill unseen areas.
+    for(size_t y=0;y<live_height;++y)for(size_t x=150;x<live_width;++x)
+      fa.depth_mm[y*live_width+x]=0;
+    auto partial=reconstructTiles(long_board,camera,plan,1,[&](size_t){
+      return std::make_pair(fa,long_a);
+    },2000000);
+    check(partial.tile_faces.front()>0&&partial.tile_faces.back()==0,"unobserved tile remains empty");
+    std::cout<<"Tiled mesh: "<<plan.tiles.size()<<" tiles, "<<tiled.mesh->triangles_.size()<<" triangles\n";
     return 0;
   }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
 }

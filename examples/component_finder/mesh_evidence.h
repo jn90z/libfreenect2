@@ -45,12 +45,13 @@ class MeshEvidenceIndex {
 public:
   MeshEvidenceIndex(const Fixture &fixture,const SurfaceConsensus &model)
     :fixture_(fixture),voxel_(model.config().voxel_mm),nx_(0),ny_(0),nz_(0),zmin_(0){
-    planFusionGrid(fixture_,voxel_); // validate finite dimensions and budget
+    // The audit is rectangular even when TSDF tiles are cubic.
+    if(!valid(fixture_)||!valid(model.config()))throw std::invalid_argument("Invalid mesh evidence grid");
     nx_=int(std::floor(fixture_.width_mm/voxel_))+1;
     ny_=int(std::floor(fixture_.height_mm/voxel_))+1;
     zmin_=int(std::floor(-fixture_.below_mm/voxel_));
     nz_=int(std::floor(fixture_.above_mm/voxel_))-zmin_+1;
-    const auto n=size_t(nx_)*size_t(ny_)*size_t(nz_);
+    const auto n=uint64_t(nx_)*uint64_t(ny_)*uint64_t(nz_);
     if(n>max_fusion_voxels)throw std::runtime_error("Mesh evidence grid exceeds voxel limit");
     slots_.resize(n);
     model.visit([&](const ConsensusVoxel &v){

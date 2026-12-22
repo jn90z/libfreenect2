@@ -2,7 +2,7 @@
 // Experimental CPU-only integration via Open3D (MIT):
 // https://github.com/isl-org/Open3D, pinned to 0.18.0 in CMake.
 // This interpolated mesh is NOT the independent measured-consensus evidence.
-#include "fusion_input.h"
+#include "fusion_tiles.h"
 #include <open3d/camera/PinholeCameraIntrinsic.h>
 #include <open3d/geometry/RGBDImage.h>
 #include <open3d/geometry/TriangleMesh.h>
@@ -16,8 +16,18 @@ class Open3DFusion {
   FusionGrid grid_;
   open3d::pipelines::integration::UniformTSDFVolume volume_;
   size_t frames_=0;
+  static FusionGrid checkedGrid(FusionGrid g){
+    if(g.resolution<1||g.resolution>200||!finite(g.origin_m)||
+       !std::isfinite(g.voxel_m)||g.voxel_m<.0005||g.voxel_m>.1||
+       !std::isfinite(g.length_m)||std::abs(g.length_m-g.resolution*g.voxel_m)>1e-9||
+       !std::isfinite(g.truncation_m)||std::abs(g.truncation_m-3*g.voxel_m)>1e-9||
+       g.voxels!=size_t(g.resolution)*size_t(g.resolution)*size_t(g.resolution)||
+       g.voxels>max_fusion_voxels)throw std::invalid_argument("Invalid bounded TSDF grid");
+    return g;
+  }
 public:
-  Open3DFusion(Fixture f,double voxel_mm):fixture_(f),grid_(planFusionGrid(f,voxel_mm)),
+  Open3DFusion(Fixture f,double voxel_mm):Open3DFusion(f,planFusionGrid(f,voxel_mm)){}
+  Open3DFusion(Fixture f,FusionGrid grid):fixture_(f),grid_(checkedGrid(grid)),
     volume_(grid_.length_m,grid_.resolution,grid_.truncation_m,
       open3d::pipelines::integration::TSDFVolumeColorType::RGB8,
       Eigen::Vector3d(grid_.origin_m.x,grid_.origin_m.y,grid_.origin_m.z)){}
@@ -39,7 +49,7 @@ public:
     volume_.Integrate(image,intrinsics,extrinsic);
     ++frames_;
   }
-  std::shared_ptr<open3d::geometry::TriangleMesh> extract(){
+  std::shared_ptr<open3d::geometry::TriangleMesh> extract(bool allow_empty=false){
     auto mesh=volume_.ExtractTriangleMesh();
     if(!mesh)throw std::runtime_error("No fusion mesh");
     // Remove triangles extending beyond ROI, then orphan vertices. Never
@@ -51,9 +61,55 @@ public:
     }
     mesh->RemoveTrianglesByMask(remove);
     mesh->RemoveUnreferencedVertices();
-    if(mesh->triangles_.empty())throw std::runtime_error("No surface triangles within ROI");
+    if(mesh->triangles_.empty()&&!allow_empty)throw std::runtime_error("No surface triangles within ROI");
     mesh->ComputeVertexNormals();
     return mesh;
   }
 };
+struct TiledMeshResult {
+  std::shared_ptr<open3d::geometry::TriangleMesh> mesh;
+  std::vector<size_t> tile_faces,tile_integrations;
+  size_t unique_frames=0;
+};
+// Replay the same selected frames into each tile in the same order.
+// Only one TSDF volume is alive at a time. Crop by triangle centroid
+// ownership, not by vertex, to avoid intentionally cutting a seam strip.
+// Overlap improves context but this is not a welded/watertight mesh.
+template<class FrameAt>
+TiledMeshResult reconstructTiles(const Fixture &fixture,const CameraProfile &camera,
+    const FusionTilePlan &plan,size_t count,FrameAt frameAt,size_t triangle_limit){
+  plan.validateWork(count);
+  TiledMeshResult result;
+  result.mesh=std::make_shared<open3d::geometry::TriangleMesh>();
+  for(const auto &tile:plan.tiles){
+    Open3DFusion fusion(fixture,tile.grid);
+    for(size_t i=0;i<count;++i){
+      const auto entry=frameAt(i);
+      fusion.add(camera,entry.first,entry.second);
+    }
+    if(fusion.frames()!=count)throw std::runtime_error("Selected frame had no usable fusion pixels");
+    result.tile_integrations.push_back(fusion.frames());
+    auto local=fusion.extract(plan.tiles.size()>1);
+    if(plan.tiles.size()>1){
+      std::vector<bool> remove(local->triangles_.size(),false);
+      for(size_t i=0;i<remove.size();++i){
+        const auto &t=local->triangles_[i];
+        const Eigen::Vector3d c=(local->vertices_.at(size_t(t[0]))+
+          local->vertices_.at(size_t(t[1]))+local->vertices_.at(size_t(t[2])))*(1000.0/3.0);
+        remove[i]=!tile.owns({c.x(),c.y(),c.z()});
+      }
+      local->RemoveTrianglesByMask(remove);local->RemoveUnreferencedVertices();
+    }
+    if(local->triangles_.size()>triangle_limit-result.mesh->triangles_.size())
+      throw std::runtime_error("Combined mesh triangle budget exceeded");
+    result.tile_faces.push_back(local->triangles_.size());
+    // Open3D concatenates mesh buffers and reindexes the local triangles.
+    // Vertex colors stay RGB; normals are recomputed after assembly.
+    *result.mesh+=*local;
+  }
+  if(result.mesh->triangles_.empty())throw std::runtime_error("No surface triangles within ROI");
+  result.mesh->ComputeVertexNormals();
+  result.unique_frames=count;
+  return result;
+}
 } // namespace component_finder::scan
