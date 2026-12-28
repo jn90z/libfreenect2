@@ -86,7 +86,8 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Add offline coarse rescan region prioritization, metric targets and CSV/BMP reports; local and rescan CLI regression passed on verified baseline.
 - [x] Implement bounded overlapping planar TSDF tiles, rectangular audit index and actual SDK long-plane/empty-tile regression.
 - [x] Conservative frustum admission and seam-strip presence diagnostics; local actual SDK replay-equivalence regression passed.
-- [ ] Verify admission-enabled CLI CI, geometric seam correspondence and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
+- [x] Bounded bidirectional independent halo section distance and normal diagnostics; actual SDK synthetic regression passed.
+- [ ] Verify geometric seam CLI CI, localize disagreements for operator rescan, validate seam accuracy/weld quality physically and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -598,7 +599,7 @@ sidewalls are deliberately excluded from the height-error check. This is a
 noise-free software regression, not a physical metrology result.
 
 The full archive-to-mesh test with OpenCV and Open3D passed in Linux CI
-on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam diagnostics CLI pending.
+on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI pending.
 Remaining work: verify updated CLI/Windows SDK, compare mesh
 coordinates against physically calibrated truth, profile CPU and peak memory,
 validate tile seams and improve spatially diverse keyframe selection, refine poses, attach
@@ -684,7 +685,7 @@ surface. Thresholds are provisional; no probability/confidence percentage
 is inferred. The model readiness flags remain false. The dependency-free
 tests cover height separation, signed height voxels, a competing closer
 conflicting centroid, a bridge across missing evidence, area/count reports,
-and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam diagnostics CLI pending.
+and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI pending.
 
 
 ### Offline rescan region guidance
@@ -804,4 +805,51 @@ Actual CPU SDK regression: two complementary close views of the analytic
 1.1 m board used 14 instead of 22 tile/frame integrations. Triangle indices
 and counts matched full replay; vertex positions agreed within 1 nm.
 This is a synthetic replay equivalence test, not physical accuracy or
-a sustained laptop speed benchmark. Updated full CLI CI is pending.
+a sustained laptop speed benchmark. Admission-enabled full CLI CI passed on the verified baseline.
+
+
+### Independent halo geometric seam diagnostics
+
+At extraction time, after ROI filtering but before centroid ownership
+cropping, intersect each local tile mesh with each adjacent core's exact
+shared plane. Keep nonzero triangle-plane line segments clipped to the
+shared along-edge interval, in fixture millimeters, plus oriented unit
+face normals. Point tangencies contribute no line. Coplanar triangles are
+counted separately because their intersection is an area; such a seam
+cannot be certified by a line-only comparison. No extra TSDF volume is
+kept alive and the published mesh remains unchanged.
+
+Compare endpoints and midpoint of each section segment with the nearest
+opposite segment, in both directions; report sample-count-weighted RMS
+and maximum Euclidean separation, and the maximum oriented normal angle
+for samples within the distance threshold. On numerical distance ties
+prefer the most aligned normal. The provisional diagnostic limits are
+half the voxel pitch and 30 degrees, not physical metrology requirements.
+These are sampled, not exact continuous Hausdorff distances, and depend
+on triangle tessellation. A nearby wrong surface may match; a real
+geometric edge may disagree. Do not weld, fill, or alter the mesh.
+
+Bound the entire job to 200,000 retained section segments, 20 million
+triangle/seam visits and 20 million point/segment comparisons. For each
+seam, reserve the full comparison cost before scoring; on exhaustion
+report budget_limited with blank metrics, never a deceptively partial
+score. The exhaustive comparison avoids assumptions about matching
+triangle topology. It can be replaced by a bounded spatial index later.
+
+The additive `mesh_seam_geometry.csv` reports tile IDs, axis and shared
+interval; segment and coplanar counts; sample and disagreement counts;
+RMS and maximum separation (mm), maximum oriented normal angle
+(degrees), diagnostic limits and state. States are consistent_samples,
+disagreement, one_sided, both_empty, coplanar_ambiguous and budget_limited.
+Missing metrics remain blank. State JSON links the CSV and counts
+disagreement and budget-limited seams. The older mesh_seams.csv is
+unchanged. `mesh_seams_validated` remains false; no readiness gate changes.
+
+Independent core tests detect 3 mm separation, reversed normals, missing
+and coplanar sections, x/y clipping and budget exhaustion. The pinned
+Open3D CPU SDK synthetic 1.1 m plane test reports consistent samples at
+all ten seams (numerical near-zero separation), and full and frustum-culled
+replay produce matching seam diagnostics. Empty end seams are not scored.
+Physical discontinuities and camera drift are not validated by this
+synthetic test; the next step is spatially localized rescan guidance.
+Full updated mesh CLI CI is pending.

@@ -1,4 +1,4 @@
-#include "component_finder/fusion_tiles.h"
+#include "component_finder/seam_geometry.h"
 #include "component_finder/mesh_evidence.h"
 #include <iostream>
 using namespace component_finder::scan;
@@ -45,6 +45,38 @@ int main(){
     const auto seams=auditTileSeams(plan,faces,[&](size_t){return Vec3{plan.tiles[0].x1_mm-1,20,0};});
     check(seams.size()==plan.tiles.size()-1&&std::string(seams[0].state())=="one_sided"&&
       std::string(seams.back().state())=="both_empty","seam presence diagnostics");
+    // Shared x=10 plane, clipped to along-edge y=2..8.
+    TileSeam seam;seam.coordinate_mm=10;seam.along_min_mm=2;seam.along_max_mm=8;
+    const std::array<Vec3,3> triangle{{{5,-10,0},{15,10,0},{5,30,0}}};
+    const auto sectionAt=[&](double height,bool flip=false){
+      SeamSection section;auto vertices=triangle;
+      for(auto &v:vertices)v.z+=height;
+      if(flip)std::swap(vertices[0],vertices[1]);
+      size_t budget=1;addSeamTriangle(section,seam,vertices,budget);
+      return section;
+    };
+    const auto a=sectionAt(0),b=sectionAt(3),flipped=sectionAt(0,true);
+    check(a.segments.size()==1&&a.segments[0].a.y==2&&a.segments[0].b.y==8,"clipped section");
+    size_t checks=100;
+    const auto identical=compareSeamSections(seam,a,a,3,checks);
+    check(std::string(identical.state())=="consistent_samples"&&identical.samples==6&&
+      identical.max_mm&&*identical.max_mm<1e-8,"identical sections");
+    const auto offset=compareSeamSections(seam,a,b,3,checks);
+    check(offset.distance_disagreements==6&&offset.max_mm&&std::abs(*offset.max_mm-3)<1e-8&&
+      !offset.max_normal_deg,"height discontinuity");
+    const auto reversed=compareSeamSections(seam,a,flipped,3,checks);
+    check(reversed.normal_disagreements==6&&reversed.max_normal_deg&&*reversed.max_normal_deg>179,"normal disagreement");
+    check(std::string(compareSeamSections(seam,a,{},3,checks).state())=="one_sided","missing section");
+    SeamSection coplanar;size_t segment_budget=2;
+    addSeamTriangle(coplanar,seam,{{{10,2,0},{10,8,1},{10,5,3}}},segment_budget);
+    check(std::string(compareSeamSections(seam,a,coplanar,3,checks).state())=="coplanar_ambiguous","coplanar surface");
+    size_t tiny=5;const auto limited=compareSeamSections(seam,a,a,3,tiny);
+    check(limited.limited&&!limited.max_mm&&limited.samples==0,"atomic distance budget");
+    // A y-axis seam uses x for along-edge clipping.
+    seam.axis='y';auto transposed=triangle;
+    for(auto &v:transposed)std::swap(v.x,v.y);
+    SeamSection y_section;addSeamTriangle(y_section,seam,transposed,segment_budget);
+    check(y_section.segments.size()==1&&y_section.segments[0].a.x==2&&y_section.segments[0].b.x==8,"y seam clipping");
     SurfaceConsensus model(board,{3,1.5,2,100});
     MeshEvidenceIndex evidence(board,model);
     check(!evidence.nearest({1200,10,0}).distance_mm,"rectangular audit accepts long board");

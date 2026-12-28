@@ -2,7 +2,7 @@
 // Experimental CPU-only integration via Open3D (MIT):
 // https://github.com/isl-org/Open3D, pinned to 0.18.0 in CMake.
 // This interpolated mesh is NOT the independent measured-consensus evidence.
-#include "fusion_tiles.h"
+#include "seam_geometry.h"
 #include <open3d/camera/PinholeCameraIntrinsic.h>
 #include <open3d/geometry/RGBDImage.h>
 #include <open3d/geometry/TriangleMesh.h>
@@ -72,6 +72,7 @@ struct TiledMeshResult {
   std::vector<size_t> tile_faces,tile_integrations;
   std::vector<double> tile_elapsed_ms;
   std::vector<TileSeam> seams;
+  std::vector<SeamComparison> seam_geometry;
   size_t unique_frames=0,total_integrations=0;
   uint64_t voxel_frame_visits=0;
   double elapsed_ms=0;
@@ -87,6 +88,7 @@ TiledMeshResult reconstructTiles(const Fixture &fixture,const CameraProfile &cam
   const auto start=Clock::now();
   const auto admissions=planTileAdmissions(plan,count,admits);
   TiledMeshResult result;
+  SeamGeometryAudit seam_geometry(plan);
   result.mesh=std::make_shared<open3d::geometry::TriangleMesh>();
   result.total_integrations=admissions.integrations;
   result.voxel_frame_visits=admissions.voxel_frame_visits;
@@ -107,6 +109,14 @@ TiledMeshResult reconstructTiles(const Fixture &fixture,const CameraProfile &cam
     result.tile_integrations.push_back(fusion.frames());
     auto local=fusion.extract(plan.tiles.size()>1);
     if(plan.tiles.size()>1){
+      seam_geometry.addTile(t,local->triangles_.size(),[&](size_t i){
+        std::array<Vec3,3> points;
+        for(size_t j=0;j<3;++j){
+          const auto &v=local->vertices_.at(size_t(local->triangles_.at(i)[int(j)]));
+          points[j]={v.x()*1000,v.y()*1000,v.z()*1000};
+        }
+        return points;
+      });
       std::vector<bool> remove(local->triangles_.size(),false);
       for(size_t i=0;i<remove.size();++i){
         const auto &t=local->triangles_[i];
@@ -133,6 +143,7 @@ TiledMeshResult reconstructTiles(const Fixture &fixture,const CameraProfile &cam
       result.mesh->vertices_.at(size_t(t[1]))+result.mesh->vertices_.at(size_t(t[2])))*(1000.0/3.0);
     return Vec3{c.x(),c.y(),c.z()};
   });
+  result.seam_geometry=seam_geometry.finish();
   result.elapsed_ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
   return result;
 }

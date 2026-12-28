@@ -178,7 +178,7 @@ existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
 then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
 The direct Open3D geometry regression passed locally on the official Linux
-CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam diagnostics CLI CI is pending. The normal portable ZIP is
+CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on the verified baseline; geometric seam CLI CI is pending. The normal portable ZIP is
 unchanged and does not contain this tool. On Linux, the branch CI acquires
 the versioned upstream SDK and validates its pinned SHA-256. This is a
 developer/CI download, never a runtime operator download.
@@ -244,3 +244,14 @@ not been validated. No change to the portable Windows package. Tile
 count, potential voxel/frame work, combined mesh triangle and evidence
 grid limits can still require reducing the ROI or selecting coarser
 voxels. Tiling is not an increase in Kinect optical resolution.
+
+
+The separate `mesh_seam_geometry.csv` compares independently reconstructed
+halo surfaces at each shared tile plane. It reports separation in mm,
+normal disagreement in degrees, sample counts and provisional thresholds
+(half a voxel and 30 degrees). Inspect disagreement, one-sided,
+coplanar-ambiguous and budget-limited rows; both-empty means no section
+was observed, not a verified absence of material. Consistent samples
+are encouraging but do not prove physical accuracy or a welded mesh.
+The report does not yet change the automatic rescan map. All work runs
+after capture, locally, and does not modify the experimental mesh.

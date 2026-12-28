@@ -92,6 +92,8 @@ int selfTest(){
      !std::filesystem::is_regular_file(root/"result"/"rescan_map.bmp")||
      !std::filesystem::is_regular_file(root/"result"/"mesh_tiles.csv")||
      !std::filesystem::is_regular_file(root/"result"/"mesh_seams.csv")||
+     !std::filesystem::is_regular_file(root/"result"/"mesh_seam_geometry.csv")||
+     state.find("\"mesh_seam_geometry_disagreement_count\": 0,")==std::string::npos||
      state.find("\"mesh_tile_frame_culled\": 0,")==std::string::npos||
      state.find("\"mesh_seam_count\": 0,")==std::string::npos||
      state.find("\"mesh_tile_count\": 1,")==std::string::npos||
@@ -252,6 +254,21 @@ int run(const std::vector<std::filesystem::path> &args){
            <<s.along_max_mm<<','<<s.first_faces<<','<<s.second_faces<<','<<s.state()<<'\n';
       return bool(out);
     });
+    write("mesh_seam_geometry.csv",[&](auto &out){
+      out.imbue(std::locale::classic());out<<std::setprecision(10);
+      out<<"first_tile,second_tile,axis,coordinate_mm,along_min_mm,along_max_mm,first_segments,second_segments,first_coplanar,second_coplanar,samples,distance_disagreements,normal_samples,normal_disagreements,rms_mm,max_mm,max_normal_deg,distance_limit_mm,normal_limit_deg,state\n";
+      for(const auto &r:reconstruction.seam_geometry){
+        const auto &s=r.seam;
+        out<<s.first<<','<<s.second<<','<<s.axis<<','<<s.coordinate_mm<<','<<s.along_min_mm<<','<<s.along_max_mm<<','
+           <<r.first_segments<<','<<r.second_segments<<','<<r.first_coplanar<<','<<r.second_coplanar<<','
+           <<r.samples<<','<<r.distance_disagreements<<','<<r.normal_samples<<','<<r.normal_disagreements<<',';
+        if(r.rms_mm)out<<*r.rms_mm;
+        out<<',';if(r.max_mm)out<<*r.max_mm;
+        out<<',';if(r.max_normal_deg)out<<*r.max_normal_deg;
+        out<<','<<r.distance_limit_mm<<','<<r.normal_limit_deg<<','<<r.state()<<'\n';
+      }
+      return bool(out);
+    });
     rescan.finalize();
     write("rescan_cells.csv",[&](auto &out){return writeRescanCells(out,rescan);});
     write("rescan_regions.csv",[&](auto &out){return writeRescanRegions(out,rescan);});
@@ -285,6 +302,9 @@ int run(const std::vector<std::filesystem::path> &args){
          <<"  \"mesh_seams_csv\": \"mesh_seams.csv\",\n"
          <<"  \"mesh_seam_count\": "<<reconstruction.seams.size()<<",\n"
          <<"  \"mesh_one_sided_seams\": "<<std::count_if(reconstruction.seams.begin(),reconstruction.seams.end(),[](const TileSeam &s){return bool(s.first_faces)!=bool(s.second_faces);})<<",\n"
+         <<"  \"mesh_seam_geometry_csv\": \"mesh_seam_geometry.csv\",\n"
+         <<"  \"mesh_seam_geometry_disagreement_count\": "<<std::count_if(reconstruction.seam_geometry.begin(),reconstruction.seam_geometry.end(),[](const SeamComparison &s){return std::string(s.state())=="disagreement";})<<",\n"
+         <<"  \"mesh_seam_geometry_budget_limited_count\": "<<std::count_if(reconstruction.seam_geometry.begin(),reconstruction.seam_geometry.end(),[](const SeamComparison &s){return s.limited;})<<",\n"
          <<"  \"mesh_tiles_csv\": \"mesh_tiles.csv\",\n"
          <<"  \"mesh_seams_validated\": false,\n"
          <<"  \"mesh_triangles\": "<<mesh->triangles_.size()<<",\n"

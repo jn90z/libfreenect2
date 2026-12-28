@@ -114,6 +114,16 @@ int main(){
     }
     check(tiled.seams.size()==plan.tiles.size()-1,"seam report count");
     for(const auto &seam:tiled.seams)check(seam.first_faces&&seam.second_faces,"seam report presence");
+    check(tiled.seam_geometry.size()==plan.tiles.size()-1,"section count");
+    double max_seam_mm=0,max_seam_normal=0;
+    for(const auto &r:tiled.seam_geometry){
+      check(std::string(r.state())=="consistent_samples"&&r.samples&&r.max_mm&&r.max_normal_deg,
+        "analytic plane seam sections consistent");
+      max_seam_mm=std::max(max_seam_mm,*r.max_mm);
+      max_seam_normal=std::max(max_seam_normal,*r.max_normal_deg);
+    }
+    std::cout<<"Shared plane sections: "<<tiled.seam_geometry.size()<<" seams, max separation "
+      <<max_seam_mm<<" mm, max normal disagreement "<<max_seam_normal<<" deg\n";
     // Two closer, complementary views of the long board. Compare the
     // admitted path against full replay on the actual SDK, not just math.
     const AnchorTriplet left{{-.25,.05,.5},{-.05,.05,.5},{-.25,-.11,.5}},
@@ -134,6 +144,11 @@ int main(){
     for(size_t i=0;i<full.mesh->vertices_.size();++i)
       check((culled.mesh->vertices_[i]-full.mesh->vertices_[i]).norm()<1e-9,
         "culled vertex differs from full replay");
+    for(size_t i=0;i<full.seam_geometry.size();++i){
+      const auto &a_section=full.seam_geometry[i],&b_section=culled.seam_geometry[i];
+      check(a_section.samples==b_section.samples&&a_section.max_mm==b_section.max_mm&&
+        std::string(a_section.state())==b_section.state(),"culled seam geometry differs");
+    }
     std::cout<<"Frustum admission: "<<culled.total_integrations<<" of "<<full.total_integrations
       <<" tile-frame integrations; identical mesh geometry; full "<<full.elapsed_ms
       <<" ms, admitted "<<culled.elapsed_ms<<" ms\n";
@@ -144,6 +159,7 @@ int main(){
       return std::make_pair(fa,long_a);
     },2000000);
     check(partial.tile_faces.front()>0&&partial.tile_faces.back()==0,"unobserved tile remains empty");
+    check(std::string(partial.seam_geometry.back().state())=="both_empty","empty seam not scored");
     std::cout<<"Tiled mesh: "<<plan.tiles.size()<<" tiles, "<<tiled.mesh->triangles_.size()<<" triangles\n";
     return 0;
   }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
