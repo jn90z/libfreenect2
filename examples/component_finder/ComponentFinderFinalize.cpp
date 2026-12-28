@@ -96,6 +96,8 @@ int selfTest(){
      state.find("\"mesh_seam_geometry_disagreement_count\": 0,")==std::string::npos||
      state.find("\"mesh_tile_frame_culled\": 0,")==std::string::npos||
      state.find("\"mesh_seam_count\": 0,")==std::string::npos||
+     state.find("\"rescan_seam_disagreement_cells\": 0,")==std::string::npos||
+     state.find("\"rescan_seam_unopposed_cells\": 0,")==std::string::npos||
      state.find("\"mesh_tile_count\": 1,")==std::string::npos||
      state.find("\"rescan_region_count\": ")==std::string::npos||
      state.find("\"mesh_evidence_supported_faces\": 0,")!=std::string::npos||
@@ -269,6 +271,7 @@ int run(const std::vector<std::filesystem::path> &args){
       }
       return bool(out);
     });
+    for(const auto &seam:reconstruction.seam_geometry)rescan.addSeam(seam);
     rescan.finalize();
     write("rescan_cells.csv",[&](auto &out){return writeRescanCells(out,rescan);});
     write("rescan_regions.csv",[&](auto &out){return writeRescanRegions(out,rescan);});
@@ -324,6 +327,8 @@ int run(const std::vector<std::filesystem::path> &args){
          <<"  \"rescan_regions_csv\": \"rescan_regions.csv\",\n"
          <<"  \"rescan_map_bmp\": \"rescan_map.bmp\",\n"
          <<"  \"rescan_region_count\": "<<rescan.regions().size()<<",\n"
+         <<"  \"rescan_seam_disagreement_cells\": "<<std::count_if(rescan.cells().begin(),rescan.cells().end(),[](const RescanCell &c){return c.seam_issues[0]||c.seam_issues[1];})<<",\n"
+         <<"  \"rescan_seam_unopposed_cells\": "<<std::count_if(rescan.cells().begin(),rescan.cells().end(),[](const RescanCell &c){return c.seam_issues[2]>0;})<<",\n"
          <<"  \"rescan_grid_columns\": "<<rescan.columns()<<",\n"
          <<"  \"rescan_grid_rows\": "<<rescan.rows()<<",\n"
          <<"  \"mesh_is_verified_geometry\": false,\n";

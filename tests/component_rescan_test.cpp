@@ -56,6 +56,57 @@ int main(){
     from_audit.finalize();
     check(totals.faces[0]==1&&from_audit.cells()[1].faces[0]==1&&
           from_audit.cells()[1].reason()==RescanReason::no_flag,"streamed face audit integration");
+    // Real section comparison -> localized rescan cells, not whole seams.
+    RescanMap seam_map(fixture,model);
+    for(auto p:{Vec3{27,2,0},Vec3{52,2,0},Vec3{27,27,0},Vec3{2,2,0},Vec3{77,2,0}})
+      seam_map.addFace(face(p.x,p.y,MeshSupport::supported));
+    TileSeam seam;seam.coordinate_mm=50;seam.along_min_mm=0;seam.along_max_mm=75;
+    SeamSection a,b;
+    a.segments={{{50,3,0},{50,8,0},{0,0,1}},{{50,53,0},{50,58,0},{0,0,1}}};
+    b.segments={{{50,3,3},{50,8,3},{0,0,1}},{{50,53,0},{50,58,0},{0,0,1}}};
+    size_t budget=1000;
+    const auto offset=compareSeamSections(seam,a,b,5,budget);
+    check(offset.distance_disagreements==6&&offset.issues.size()==6,"only discrepant section samples retained");
+    seam_map.addSeam(offset);
+    // Normal-only disagreement and precedence over a seam flag when
+    // independent measured consensus itself disagrees.
+    seam.coordinate_mm=25;
+    a.segments={{{25,3,0},{25,8,0},{0,0,1}}};b=a;b.segments[0].normal={0,0,-1};
+    seam_map.addSeam(compareSeamSections(seam,a,b,5,budget));
+    // A one-sided section on a Y boundary: an unobserved cell remains
+    // unobserved but retains the explicit unopposed sample count.
+    seam.axis='y';seam.coordinate_mm=25;seam.along_max_mm=100;
+    a.segments={{{77,25,0},{82,25,0},{0,0,1}}};
+    seam_map.addSeam(compareSeamSections(seam,a,{},5,budget));
+    // Ambiguous/limited comparisons must not produce localized defects.
+    SeamSection coplanar;coplanar.coplanar=1;
+    check(compareSeamSections(seam,a,coplanar,5,budget).issues.empty(),"coplanar no hint");
+    size_t exhausted=0;
+    const auto limited=compareSeamSections(seam,a,a,5,exhausted);
+    check(limited.limited&&limited.issues.empty(),"limited no hint");
+    seam_map.addSeam(limited);
+    seam_map.finalize();
+    const auto &sc=seam_map.cells();
+    check(sc[1].seam_issues[0]==6&&sc[2].seam_issues[0]==6&&
+      sc[1].reason()==RescanReason::seam_disagreement&&sc[2].reason()==RescanReason::seam_disagreement,
+      "both cells across seam flagged");
+    check(sc[9].seam_issues[0]==0&&sc[10].seam_issues[0]==0&&sc[5].seam_issues[0]==0,
+      "matched and unobserved portions not mislabeled");
+    check(sc[0].seam_issues[1]==6&&sc[1].seam_issues[1]==6&&sc[0].reason()==RescanReason::disagreement,
+      "normal hints preserve primary measured disagreement");
+    check(sc[3].seam_issues[2]==3&&sc[7].seam_issues[2]==3&&
+      sc[3].reason()==RescanReason::seam_one_sided&&sc[7].reason()==RescanReason::unobserved,
+      "y seam one-sided, independent missing observation retained");
+    check(sc[1].region_rank==sc[2].region_rank&&seam_map.regions()[0].reason==RescanReason::disagreement,
+      "seam region grouped and prioritized");
+    std::ostringstream seam_csv,seam_regions,seam_bmp;
+    check(writeRescanCells(seam_csv,seam_map)&&writeRescanRegions(seam_regions,seam_map)&&
+      writeRescanBmp(seam_bmp,seam_map),"seam exports");
+    check(seam_csv.str().find("seam_distance_samples,seam_normal_samples,seam_unopposed_samples")!=std::string::npos&&
+      seam_regions.str().find("check_registration_and_capture_overlapping_views")!=std::string::npos&&
+      seam_regions.str().find("inspect_boundary_and_capture_overlap_if_needed")!=std::string::npos,"seam export labels");
+    rejected=false;try{seam_map.addSeam(offset);}catch(const std::logic_error&){rejected=true;}
+    check(rejected,"finalized map rejects seam additions");
     // Empty input still marks every cell unobserved, not complete.
     SurfaceConsensus empty(fixture,{5,.5,2,100});
     RescanMap missing(fixture,empty);missing.finalize();

@@ -178,7 +178,7 @@ existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
 then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
 The direct Open3D geometry regression passed locally on the official Linux
-CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on the verified baseline; geometric seam CLI CI is pending. The normal portable ZIP is
+CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on the verified baseline; geometric seam CLI passed on the verified baseline; localized-rescan CLI CI is pending. The normal portable ZIP is
 unchanged and does not contain this tool. On Linux, the branch CI acquires
 the versioned upstream SDK and validates its pinned SHA-256. This is a
 developer/CI download, never a runtime operator download.
@@ -221,7 +221,8 @@ Read `rescan_regions.csv` in priority order for suggested operator actions
 and target x/y coordinates in millimeters. `rescan_cells.csv` contains the
 exact region membership and supporting counts. See the architecture
 [rescan legend](component-finder-architecture.md#offline-rescan-region-guidance)
-for the six colors. Dark gray means unobserved ROI, which could be empty
+for the eight colors. Orange marks a localized seam distance/normal
+disagreement; cyan marks an observable one-sided seam section. Dark gray means unobserved ROI, which could be empty
 mat; blue means observed without an extracted mesh face. Green means no
 local flag, not verified geometry. The reports are local suggestions only;
 live camera navigation, rescan revision merging and scan completeness are
@@ -253,5 +254,11 @@ normal disagreement in degrees, sample counts and provisional thresholds
 coplanar-ambiguous and budget-limited rows; both-empty means no section
 was observed, not a verified absence of material. Consistent samples
 are encouraging but do not prove physical accuracy or a welded mesh.
-The report does not yet change the automatic rescan map. All work runs
-after capture, locally, and does not modify the experimental mesh.
+The map highlights affected sample locations on both sides of the seam,
+not the entire seam. Check registration and take overlapping views
+around orange cells; inspect cyan cells and acquire more views if the
+physical board actually extends there. Separate sample counts in
+`rescan_cells.csv` retain hints even when a higher-priority reason wins.
+An unscored or coplanar-only seam does not invent a defect location.
+All work runs after capture, locally, and does not modify the
+experimental mesh.

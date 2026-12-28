@@ -117,6 +117,7 @@ int main(){
     check(tiled.seam_geometry.size()==plan.tiles.size()-1,"section count");
     double max_seam_mm=0,max_seam_normal=0;
     for(const auto &r:tiled.seam_geometry){
+      check(r.issues.empty(),"aligned plane has no localized seam issues");
       check(std::string(r.state())=="consistent_samples"&&r.samples&&r.max_mm&&r.max_normal_deg,
         "analytic plane seam sections consistent");
       max_seam_mm=std::max(max_seam_mm,*r.max_mm);

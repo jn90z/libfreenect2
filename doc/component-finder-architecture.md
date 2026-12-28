@@ -87,7 +87,8 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Implement bounded overlapping planar TSDF tiles, rectangular audit index and actual SDK long-plane/empty-tile regression.
 - [x] Conservative frustum admission and seam-strip presence diagnostics; local actual SDK replay-equivalence regression passed.
 - [x] Bounded bidirectional independent halo section distance and normal diagnostics; actual SDK synthetic regression passed.
-- [ ] Verify geometric seam CLI CI, localize disagreements for operator rescan, validate seam accuracy/weld quality physically and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
+- [x] Project localized seam discrepancy and one-sided samples into ranked rescan cells, with distinct reasons, counts and actions (local tests passed).
+- [ ] Verify localized-rescan CLI CI, validate seam accuracy/weld quality physically and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -599,7 +600,7 @@ sidewalls are deliberately excluded from the height-error check. This is a
 noise-free software regression, not a physical metrology result.
 
 The full archive-to-mesh test with OpenCV and Open3D passed in Linux CI
-on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI pending.
+on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI pending.
 Remaining work: verify updated CLI/Windows SDK, compare mesh
 coordinates against physically calibrated truth, profile CPU and peak memory,
 validate tile seams and improve spatially diverse keyframe selection, refine poses, attach
@@ -685,7 +686,7 @@ surface. Thresholds are provisional; no probability/confidence percentage
 is inferred. The model readiness flags remain false. The dependency-free
 tests cover height separation, signed height voxels, a competing closer
 conflicting centroid, a bridge across missing evidence, area/count reports,
-and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI pending.
+and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI pending.
 
 
 ### Offline rescan region guidance
@@ -701,14 +702,17 @@ priority (highest first):
 | Reason | BMP color | Suggested action |
 | --- | --- | --- |
 | view_disagreement | Red | Check fixture stability/calibration and reacquire from distinct angles |
+| seam_geometry_disagreement | Orange | Check registration and acquire overlapping views |
 | unobserved_roi | Dark gray | Check if the board actually occupies the area; capture if present |
 | mesh_missing_evidence | Purple | Reimage the region from multiple angles |
+| seam_one_sided_section | Cyan | Inspect the boundary and capture overlapping views if needed |
 | observed_without_mesh | Blue | Review reconstruction and acquire more data if needed |
 | insufficient_views | Amber | Capture another distinct viewing direction |
 | no_local_flag | Green | Review only, not verified |
 
 Even one contradictory voxel or face flags its cell conservatively. A cell
-with mesh but no measured centroid remains unobserved. A cell with measured
+with mesh but no measured centroid remains unobserved unless a higher-priority
+seam disagreement is present (separate counts preserve both). A cell with measured
 voxels but no face centroid gets a reconstruction-review flag rather than
 an automatic demand to rescan. Every flagged cell is assigned once to a
 four-neighbor connected region of the same reason. Regions sort by reason
@@ -719,12 +723,13 @@ may enclose unrelated cells; use the per-cell membership to locate the
 actual region.
 
 - `rescan_cells.csv`: metric cell bounds, voxel and face counts, region
-  rank and principal reason; rank zero means no local flag.
+  rank and principal reason; appended distance, normal and unopposed seam
+  sample counts; rank zero means no local flag.
 - `rescan_regions.csv`: priority rank, reason, cell count, metric bounding
   box, member-cell target coordinates, and suggested action.
 - `rescan_map.bmp`: schematic color grid, origin at bottom left in fixture
   coordinates. Cell aspect ratio may differ from physical grid pitch.
-- State JSON adds filenames, region count and grid dimensions; readiness
+- State JSON adds filenames, region count, seam-disagreement/unopposed cell counts and grid dimensions; readiness
   flags remain false.
 
 Face audit streams observations directly to the map, without retaining a
@@ -851,5 +856,39 @@ Open3D CPU SDK synthetic 1.1 m plane test reports consistent samples at
 all ten seams (numerical near-zero separation), and full and frustum-culled
 replay produce matching seam diagnostics. Empty end seams are not scored.
 Physical discontinuities and camera drift are not validated by this
-synthetic test; the next step is spatially localized rescan guidance.
-Full updated mesh CLI CI is pending.
+synthetic test. Geometric seam CLI CI passed on the verified baseline.
+
+
+### Localized seam rescan hints
+
+Retain only failed section sample locations in fixture millimeters:
+distance disagreement (normal not scored), oriented normal disagreement,
+or visible section samples where the opposing section is absent. For
+one-sided hints require neither section to be coplanar or budget-limited.
+A budget-limited comparison never contributes partial locations. Fully
+empty and coplanar-only seams retain their audit labels, not invented
+rescan locations. At most three samples per retained segment, bounded by
+the prior 200,000 segment cap (600,000 issue samples).
+
+Project each actual sample across the shared plane by one voxel in each
+direction, clipped to the fixture, and mark intersected coarse grid
+cells along that narrow cross-seam line. Do not mark the whole along-edge
+interval. Repeated samples are counts, not independent physical defects;
+a sample can increment more than one cell. The three added columns in
+rescan_cells.csv preserve the previous column order. Principal reasons
+are now ranked as shown above; measured-view disagreement still wins,
+and lower-priority seam hints remain visible in separate counts even
+when an independent reason wins. Two JSON cell counts report any
+distance/normal or unopposed sample coverage, not mutually exclusive
+principal reasons. Region and BMP formats are unchanged with additional
+reason names/colors. Fixture/view disagreement and missing coverage
+are not erased. This is offline guidance, not certified geometry or
+automated recapture.
+
+Core tests exercise actual section -> rescan transfer with a localized
+3 mm offset and aligned sections elsewhere, reversed normals, both axes,
+one-sided observations, independent evidence priority, group membership,
+exports and budget/coplanar exclusions. The pinned Open3D analytic
+1.1 m plane has no flagged samples at its ten aligned seams. Physical
+validation, live navigation and rescan archive revision merging remain
+pending. Updated full CLI CI pending.

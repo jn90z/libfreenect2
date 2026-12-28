@@ -3,14 +3,18 @@
 // fixture cell is a navigation aid, never proof of board/surface completeness.
 #include "fusion_keyframes.h"
 #include "mesh_evidence.h"
+#include "seam_geometry.h"
 
 namespace component_finder::scan {
 enum class RescanReason : unsigned {
-  disagreement=0, unobserved=1, missing_evidence=2, no_mesh=3, insufficient=4, no_flag=5
+  disagreement=0, seam_disagreement=1, unobserved=2, missing_evidence=3,
+  seam_one_sided=4, no_mesh=5, insufficient=6, no_flag=7
 };
 inline const char *rescanReasonName(RescanReason r){
   switch(r){
     case RescanReason::disagreement:return "view_disagreement";
+    case RescanReason::seam_disagreement:return "seam_geometry_disagreement";
+    case RescanReason::seam_one_sided:return "seam_one_sided_section";
     case RescanReason::unobserved:return "unobserved_roi";
     case RescanReason::missing_evidence:return "mesh_missing_evidence";
     case RescanReason::no_mesh:return "observed_without_mesh";
@@ -22,6 +26,8 @@ inline const char *rescanReasonName(RescanReason r){
 inline const char *rescanAction(RescanReason r){
   switch(r){
     case RescanReason::disagreement:return "check_fixture_and_reacquire_from_distinct_angles";
+    case RescanReason::seam_disagreement:return "check_registration_and_capture_overlapping_views";
+    case RescanReason::seam_one_sided:return "inspect_boundary_and_capture_overlap_if_needed";
     case RescanReason::unobserved:return "check_board_extent_and_capture_if_present";
     case RescanReason::missing_evidence:return "reimage_region_from_multiple_angles";
     case RescanReason::no_mesh:return "review_reconstruction_and_capture_if_needed";
@@ -33,6 +39,8 @@ inline const char *rescanAction(RescanReason r){
 inline std::array<uint8_t,3> rescanColor(RescanReason r){
   switch(r){
     case RescanReason::disagreement:return {220,50,47};
+    case RescanReason::seam_disagreement:return {230,110,30};
+    case RescanReason::seam_one_sided:return {45,175,190};
     case RescanReason::unobserved:return {95,100,105};
     case RescanReason::missing_evidence:return {155,95,200};
     case RescanReason::no_mesh:return {65,125,220};
@@ -44,11 +52,14 @@ inline std::array<uint8_t,3> rescanColor(RescanReason r){
 struct RescanCell {
   std::array<size_t,4> voxels{}; // same status ordering as MeshSupport
   std::array<size_t,4> faces{};
+  std::array<size_t,3> seam_issues{}; // distance, normal, unopposed; diagnostic samples, not physical defects
   size_t region_rank=0; // zero = no region
   RescanReason reason()const{
     if(voxels[3]||faces[3])return RescanReason::disagreement;
+    if(seam_issues[0]||seam_issues[1])return RescanReason::seam_disagreement;
     if(!voxels[0]&&!voxels[1]&&!voxels[3])return RescanReason::unobserved;
     if(faces[2])return RescanReason::missing_evidence;
+    if(seam_issues[2])return RescanReason::seam_one_sided;
     if(!faces[0]&&!faces[1]&&!faces[2]&&!faces[3])return RescanReason::no_mesh;
     if(voxels[1]||faces[1])return RescanReason::insufficient;
     return RescanReason::no_flag;
@@ -90,6 +101,36 @@ public:
     const auto s=unsigned(face.status);
     if(s>=4)throw std::invalid_argument("Invalid face evidence label");
     ++cells_[cellIndex(face.center_mm)].faces[s];
+  }
+  void addSeam(const SeamComparison &comparison){
+    if(finalized_)throw std::logic_error("Rescan map already finalized");
+    if(comparison.limited||comparison.issues.empty())return;
+    const auto &s=comparison.seam;
+    const double pad=2*comparison.distance_limit_mm; // one voxel each side
+    const bool x_axis=s.axis=='x';
+    const double across_max=x_axis?fixture_.width_mm:fixture_.height_mm;
+    const double along_max=x_axis?fixture_.height_mm:fixture_.width_mm;
+    if((s.axis!='x'&&s.axis!='y')||!std::isfinite(pad)||pad<=0||pad>100||
+       !std::isfinite(s.coordinate_mm)||s.coordinate_mm<=0||s.coordinate_mm>=across_max||
+       !std::isfinite(s.along_min_mm)||!std::isfinite(s.along_max_mm)||
+       s.along_min_mm<0||s.along_max_mm>along_max||s.along_max_mm<=s.along_min_mm)
+      throw std::invalid_argument("Invalid rescan seam geometry");
+    for(const auto &issue:comparison.issues){
+      const auto &p=issue.point_mm;const auto kind=unsigned(issue.kind);
+      const double along=x_axis?p.y:p.x,across=x_axis?p.x:p.y;
+      if(kind>=3||!finite(p)||std::abs(across-s.coordinate_mm)>1e-6||
+         along<s.along_min_mm-1e-6||along>s.along_max_mm+1e-6)
+        throw std::invalid_argument("Invalid rescan seam sample");
+      // Project only the actual flagged sample onto a narrow strip across
+      // the shared plane. Include both neighboring grid cells if the
+      // seam lies on a grid boundary; never mark the entire seam length.
+      const double u=std::clamp(along,s.along_min_mm,s.along_max_mm);
+      const double lo=std::max(0.0,s.coordinate_mm-pad),hi=std::min(across_max,s.coordinate_mm+pad);
+      const size_t first=cellIndex(x_axis?Vec3{lo,u,0}:Vec3{u,lo,0});
+      const size_t last=cellIndex(x_axis?Vec3{hi,u,0}:Vec3{u,hi,0});
+      const size_t step=x_axis?1:columns();
+      for(size_t i=first;i<=last;i+=step)++cells_[i].seam_issues[kind];
+    }
   }
   unsigned columns()const{return grid_.columns;}
   unsigned rows()const{return grid_.rows;}
@@ -150,13 +191,15 @@ public:
 inline bool writeRescanCells(std::ostream &out,const RescanMap &map){
   map.regions(); // require finalized labels
   out.imbue(std::locale::classic());out<<std::setprecision(10);
-  out<<"column,row,x_min_mm,y_min_mm,x_max_mm,y_max_mm,supported_voxels,insufficient_voxels,unknown_voxels,disagreement_voxels,supported_faces,insufficient_faces,unknown_faces,disagreement_faces,region_rank,reason\n";
+  out<<"column,row,x_min_mm,y_min_mm,x_max_mm,y_max_mm,supported_voxels,insufficient_voxels,unknown_voxels,disagreement_voxels,supported_faces,insufficient_faces,unknown_faces,disagreement_faces,region_rank,reason,seam_distance_samples,seam_normal_samples,seam_unopposed_samples\n";
   for(size_t i=0;i<map.cells().size();++i){
     const auto x=i%map.columns(),y=i/map.columns();const auto &c=map.cells()[i];
     out<<x<<','<<y<<','<<x*map.xPitch()<<','<<y*map.yPitch()<<','<<(x+1)*map.xPitch()<<','<<(y+1)*map.yPitch();
     for(auto n:c.voxels)out<<','<<n;
     for(auto n:c.faces)out<<','<<n;
-    out<<','<<c.region_rank<<','<<rescanReasonName(c.reason())<<'\n';
+    out<<','<<c.region_rank<<','<<rescanReasonName(c.reason());
+    for(auto n:c.seam_issues)out<<','<<n;
+    out<<'\n';
   }
   return bool(out);
 }

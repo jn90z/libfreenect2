@@ -55,11 +55,20 @@ inline void addSeamTriangle(SeamSection &out,const TileSeam &seam,
   if(!remaining){out.limited=true;return;}
   --remaining;out.segments.push_back({a,b,normal*(1/length)});
 }
+enum class SeamIssueKind : unsigned { distance=0, normal=1, unopposed_section=2 };
+struct SeamIssueSample {
+  Vec3 point_mm;
+  SeamIssueKind kind;
+};
 struct SeamComparison {
   TileSeam seam;
   size_t first_segments=0,second_segments=0,first_coplanar=0,second_coplanar=0;
   size_t samples=0,distance_disagreements=0,normal_disagreements=0,normal_samples=0;
   std::optional<double> rms_mm,max_mm,max_normal_deg;
+  // Only flagged section samples, not the full seam extent. At most three
+  // entries per retained segment; the existing global segment cap bounds
+  // this additional storage to 600,000 samples across the job.
+  std::vector<SeamIssueSample> issues;
   double distance_limit_mm=0,normal_limit_deg=30;
   bool limited=false;
   const char *state()const{
@@ -84,7 +93,17 @@ inline SeamComparison compareSeamSections(const TileSeam &seam,const SeamSection
   SeamComparison r;r.seam=seam;r.first_segments=a.segments.size();r.second_segments=b.segments.size();
   r.first_coplanar=a.coplanar;r.second_coplanar=b.coplanar;r.distance_limit_mm=voxel_mm*.5;
   r.limited=a.limited||b.limited;
-  if(r.limited||a.segments.empty()||b.segments.empty())return r;
+  if(r.limited)return r;
+  if(a.segments.empty()||b.segments.empty()){
+    // A coplanar area is not an absent opposing section. Never treat
+    // ambiguous or budget-truncated geometry as evidence of a defect.
+    if(!a.coplanar&&!b.coplanar){
+      const auto &observed=a.segments.empty()?b:a;
+      for(const auto &s:observed.segments)for(double t:{0.0,.5,1.0})
+        r.issues.push_back({interpolate(s.a,s.b,t),SeamIssueKind::unopposed_section});
+    }
+    return r;
+  }
   // 3 samples per direction, each compared against every opposite segment.
   if(a.segments.size()>remaining/6/b.segments.size()){r.limited=true;return r;}
   remaining-=6*a.segments.size()*b.segments.size();
@@ -101,10 +120,14 @@ inline SeamComparison compareSeamSections(const TileSeam &seam,const SeamSection
         }
       }
       ++r.samples;sum+=best*best;max_distance=std::max(max_distance,best);
-      if(best>r.distance_limit_mm){++r.distance_disagreements;continue;}
+      if(best>r.distance_limit_mm){
+        ++r.distance_disagreements;r.issues.push_back({p,SeamIssueKind::distance});continue;
+      }
       const double angle=std::acos(alignment)*180/3.14159265358979323846;
       ++r.normal_samples;max_angle=std::max(max_angle,angle);
-      if(angle>r.normal_limit_deg)++r.normal_disagreements;
+      if(angle>r.normal_limit_deg){
+        ++r.normal_disagreements;r.issues.push_back({p,SeamIssueKind::normal});
+      }
     }
   };
   compare(a,b);compare(b,a);
