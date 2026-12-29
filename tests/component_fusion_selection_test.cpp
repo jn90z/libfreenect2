@@ -24,6 +24,12 @@ int main(){
     check(limited.selected_cells==1&&limited.budget_limited,"missing area reported");
     auto ties=selectFusionKeyframes({candidate(1,0,.1,3,10),candidate(2,0,.1,3,20),candidate(3,0,.1,3,20)});
     check(ties.indices==std::vector<size_t>{1},"sample count tie, then archive order");
+    auto recovered=candidate(1,0,0,1);recovered.recovered_marker_fit=true;
+    check(selectFusionKeyframes({recovered,candidate(2,0,1,1)}).indices==std::vector<size_t>{1},
+      "full fit preferred for equivalent coverage");
+    recovered.footprint[0]=3;
+    check(selectFusionKeyframes({recovered,candidate(2,0,1,1)},1).indices==std::vector<size_t>{0},
+      "recovered frame can contribute unique coverage");
     check(selectFusionKeyframes({}).indices.empty(),"empty input");
     std::vector<FusionCandidate> diverse;
     for(size_t i=0;i<300;++i){

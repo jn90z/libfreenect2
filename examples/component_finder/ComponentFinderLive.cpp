@@ -188,14 +188,15 @@ int run(const std::vector<std::filesystem::path> &args){
     write("registered.ply",[&](auto &out){return writeRegisteredPly(out,session);});
     write("live_frames.csv",[&](auto &out){
       out.imbue(std::locale::classic());out<<std::setprecision(8);
-      out<<"frame_index,host_us,color_sequence,depth_sequence,color_ticks,depth_ticks,marker_count,state,view_id,rms_mm,max_error_mm,roi_points,analysis_ms\n";
+      out<<"frame_index,host_us,color_sequence,depth_sequence,color_ticks,depth_ticks,marker_count,state,view_id,rms_mm,max_error_mm,roi_points,analysis_ms,used_markers,excluded_marker_id,excluded_error_mm\n";
       for(const auto &e:worker.events()){
         const auto &id=e.identity;
         out<<id.index<<','<<id.host_us<<','<<id.color_sequence<<','<<id.depth_sequence<<','<<id.color_ticks<<','<<id.depth_ticks
            <<','<<e.markers<<','<<trackingName(e.tracking.state)<<',';
         if(e.tracking.pose)out<<e.tracking.view_id<<','<<e.tracking.pose->rms_mm<<','<<e.tracking.pose->max_error_mm;
         else out<<",,";
-        out<<','<<e.roi_points<<','<<e.analysis_ms<<'\n';
+        out<<','<<e.roi_points<<','<<e.analysis_ms;
+        writeMarkerPoseAudit(out,e.tracking.pose);out<<'\n';
       }
       return bool(out);
     });

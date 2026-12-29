@@ -56,6 +56,7 @@ struct FusionCandidate {
   double rms_mm=0;
   size_t roi_points=0;
   FusionFootprint footprint{};
+  bool recovered_marker_fit=false;
 };
 struct FusionSelection {
   std::vector<size_t> indices; // candidate indices, sorted in archive order
@@ -79,7 +80,7 @@ inline FusionSelection selectFusionKeyframes(const std::vector<FusionCandidate> 
   result.observed_cells=footprintCount(all);
   for(const auto &v:all_views)result.observed_view_cells+=footprintCount(v);
   // Greedy set cover with lexicographic scores: new spatial cells, new
-  // cell/view pairs, smaller marker RMS, more ROI points, earlier archive
+  // cell/view pairs, full-marker fit before recovered fit, smaller marker RMS, more ROI points, earlier archive
   // order. No number of near-identical frames can outvote a missing region.
   while(result.indices.size()<budget){
     size_t best=candidates.size(),best_space=0,best_view=0;
@@ -91,7 +92,8 @@ inline FusionSelection selectFusionKeyframes(const std::vector<FusionCandidate> 
       bool better=best==candidates.size()||space>best_space||(space==best_space&&view>best_view);
       if(!better&&space==best_space&&view==best_view){
         const auto &b=candidates[best];
-        better=c.rms_mm<b.rms_mm||(c.rms_mm==b.rms_mm&&c.roi_points>b.roi_points);
+        better=c.recovered_marker_fit!=b.recovered_marker_fit?!c.recovered_marker_fit:
+          c.rms_mm<b.rms_mm||(c.rms_mm==b.rms_mm&&c.roi_points>b.roi_points);
       }
       if(better){best=i;best_space=space;best_view=view;}
     }

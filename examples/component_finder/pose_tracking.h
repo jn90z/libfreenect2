@@ -6,17 +6,30 @@
 
 namespace component_finder::scan {
 struct MarkerObservation { unsigned id; Vec3 camera_m; };
-struct MarkerPose { AnchorTriplet anchors; double rms_mm,max_error_mm; };
+struct MarkerPose {
+  AnchorTriplet anchors;
+  double rms_mm,max_error_mm;
+  size_t used_markers=0;
+  std::optional<unsigned> excluded_marker;
+  std::optional<double> excluded_error_mm;
+};
 inline Vec3 plus(Vec3 a,Vec3 b){return a-b*-1;}
+inline bool validMarkerObservations(const FixtureProfile &p,const std::vector<MarkerObservation> &obs){
+  if(!valid(p)||obs.size()<3||obs.size()>p.markers.size())return false;
+  std::array<bool,1000> seen{};
+  for(const auto &o:obs){
+    if(o.id>=seen.size()||seen[o.id]||!finite(o.camera_m)||o.camera_m.z<=0||norm(o.camera_m)>20)return false;
+    seen[o.id]=true;
+    if(std::none_of(p.markers.begin(),p.markers.end(),[&](const auto &m){return m.id==o.id;}))return false;
+  }
+  return true;
+}
 inline std::optional<MarkerPose> fitMarkerPose(const FixtureProfile &p,const std::vector<MarkerObservation> &obs){
-  if(!valid(p)||obs.size()<3||obs.size()>p.markers.size())return {};
+  if(!validMarkerObservations(p,obs))return {};
   struct Match { double x,y;Vec3 camera; };
   std::vector<Match> matches;matches.reserve(obs.size());
-  std::array<bool,1000> seen{};
   double mx=0,my=0;Vec3 mc{};
   for(const auto &o:obs){
-    if(o.id>=seen.size()||seen[o.id]||!finite(o.camera_m)||o.camera_m.z<=0||norm(o.camera_m)>20)return {};
-    seen[o.id]=true;
     auto it=std::find_if(p.markers.begin(),p.markers.end(),[&](const auto &m){return m.id==o.id;});
     if(it==p.markers.end())return {};
     const double x=it->x_mm/1000,y=it->y_mm/1000;
@@ -54,13 +67,55 @@ inline std::optional<MarkerPose> fitMarkerPose(const FixtureProfile &p,const std
     sum+=e*e;worst=std::max(worst,e);
   }
   const double rms=std::sqrt(sum/n);
-  // Conservative fail-closed gate: no guessing which inconsistent marker is
-  // wrong. Actual tolerances must be measured for the camera and fixture.
+  // Strict all-observation gate. Actual tolerances must be measured for
+  // the camera and fixture.
   if(worst>p.fixture.baseline_tolerance_mm||rms>p.fixture.baseline_tolerance_mm*.75)return {};
   AnchorTriplet gauge{origin,plus(origin,x*(p.fixture.baseline_x_mm/1000)),plus(origin,y*(p.fixture.baseline_y_mm/1000))};
   auto adjusted=boardAnchors(p,gauge);
   if(!adjusted)return {};
-  return MarkerPose{*adjusted,rms,worst};
+  return MarkerPose{*adjusted,rms,worst,obs.size(),{}, {}};
+}
+// Bounded single-outlier recovery, only after the ordinary rigid fit
+// fails. Malformed identities/coordinates are NEVER repaired by exclusion.
+// Require at least four spatially spanning inliers, tighter residuals and
+// exactly one strongly separated rejected observation. No prior pose,
+// coordinate rescaling, arbitrary RANSAC sampling, or multiple removals.
+inline std::optional<MarkerPose> fitMarkerPoseRobust(const FixtureProfile &p,
+    const std::vector<MarkerObservation> &obs){
+  if(auto full=fitMarkerPose(p,obs))return full;
+  if(obs.size()<5||!validMarkerObservations(p,obs))return {};
+  const double tolerance=p.fixture.baseline_tolerance_mm;
+  std::optional<MarkerPose> accepted;
+  std::vector<MarkerObservation> inliers;inliers.reserve(obs.size()-1);
+  for(size_t excluded=0;excluded<obs.size();++excluded){
+    inliers.clear();
+    for(size_t i=0;i<obs.size();++i)if(i!=excluded)inliers.push_back(obs[i]);
+    auto candidate=fitMarkerPose(p,inliers);
+    if(!candidate||candidate->rms_mm>tolerance*.5||candidate->max_error_mm>tolerance*.75)continue;
+    const auto pose=estimatePose(p.fixture,candidate->anchors);
+    if(!pose)continue;
+    const auto &o=obs[excluded];
+    const auto marker=std::find_if(p.markers.begin(),p.markers.end(),[&](const auto &m){return m.id==o.id;});
+    // Fitted anchors are board-relative; map the omitted known gauge
+    // center through the inverse ROI/board-plane offset before scoring.
+    const Vec3 expected{marker->x_mm-p.roi_x_mm,marker->y_mm-p.roi_y_mm,-p.board_plane_offset_mm};
+    const double error=norm(pose->toFixtureMm(o.camera_m)-expected);
+    if(!std::isfinite(error)||error<2*tolerance||error<3*candidate->max_error_mm)continue;
+    if(accepted)return {}; // more than one plausible exclusion: ambiguous
+    candidate->excluded_marker=o.id;candidate->excluded_error_mm=error;
+    accepted=candidate;
+  }
+  return accepted;
+}
+// Appended CSV fields, retaining existing column positions. Rejected
+// frames have three blank fields; an all-marker fit leaves exclusion blank.
+inline void writeMarkerPoseAudit(std::ostream &out,const std::optional<MarkerPose> &pose){
+  out<<',';
+  if(pose)out<<pose->used_markers;
+  out<<',';
+  if(pose&&pose->excluded_marker)out<<*pose->excluded_marker;
+  out<<',';
+  if(pose&&pose->excluded_error_mm)out<<*pose->excluded_error_mm;
 }
 // Distinct viewpoints are based on direction from ROI center to camera;
 // zooming in/out along the same ray cannot manufacture coverage evidence.
@@ -99,7 +154,7 @@ public:
     if(!valid(profile_)||profile_.markers.size()<3)throw std::invalid_argument("Tracking requires a measured marker layout");
   }
   TrackingResult update(const std::vector<MarkerObservation> &obs){
-    auto fit=fitMarkerPose(profile_,obs);
+    auto fit=fitMarkerPoseRobust(profile_,obs);
     if(!fit){tracking_=false;return {seen_?TrackingState::lost:TrackingState::unavailable,{}};}
     auto pose=estimatePose(profile_.fixture,fit->anchors);
     if(!pose){tracking_=false;return {seen_?TrackingState::lost:TrackingState::unavailable,{}};}

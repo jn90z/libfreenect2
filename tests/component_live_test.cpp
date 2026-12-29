@@ -42,6 +42,28 @@ int main(){
       "reacquired distinct view");
     check(!worker.submit(frame(4)),"closed worker refuses submissions");
 
+    // Exercise the same worker used by live and archival replay: recover
+    // a unique depth outlier, then reject ambiguous evidence without
+    // changing the model. The original frame remains independently archived.
+    auto redundant=fixture;redundant.markers.push_back({13,100,100,10});
+    redundant.markers.push_back({14,200,0,10});
+    unsigned robust_calls=0;
+    LiveScanWorker robust_worker(redundant,camera,[&](const auto&,const auto&,const auto&,const auto&){
+      auto result=markers(0);
+      result.push_back({13,{.1,-.1,1.03}});result.push_back({14,{.2,0,1}});
+      if(++robust_calls==2)result[4].camera_m.z-=.04;
+      return result;
+    },1000);
+    check(robust_worker.submit(frame(1)),"submit redundant markers");waitProcessed(robust_worker,1);
+    const auto supported=robust_worker.snapshot();
+    check(supported.integrated_frames==1&&supported.pose_rejected==0,"recovered frame integrated");
+    check(robust_worker.submit(frame(2)),"submit two wrong depths");robust_worker.finish();
+    const auto rejected_pose=robust_worker.snapshot();
+    check(rejected_pose.integrated_frames==1&&rejected_pose.pose_rejected==1&&
+      supported.retained_voxels==rejected_pose.retained_voxels&&
+      robust_worker.events()[0].tracking.pose&&robust_worker.events()[0].tracking.pose->excluded_marker==13&&
+      !robust_worker.events()[1].tracking.pose,"recovered evidence logged, invalid pose not reused");
+
     // Deterministically block the first detector call, then overwrite the
     // one pending candidate. Release the gate even if a submit fails.
     std::promise<void> entered,release;

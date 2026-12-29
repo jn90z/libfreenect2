@@ -78,7 +78,8 @@ int selfTest(){
   if(result!=0)throw std::runtime_error("Synthetic archive detector-to-consensus failed");
   const auto state=archiveText(root/"result"/"model_state.json");
   if(state.find("\"ready_for_automatic_identification\": false")==std::string::npos||
-     state.find("\"frames_with_roi_samples\": 3")==std::string::npos)
+     state.find("\"frames_with_roi_samples\": 3")==std::string::npos||
+     state.find("\"single_marker_recovered_frames\": 0,")==std::string::npos)
     throw std::runtime_error("Synthetic finalization state invalid");
 #ifdef CF_OPEN3D_FUSION
   if(state.find("\"mesh_is_verified_geometry\": false")==std::string::npos||
@@ -139,9 +140,9 @@ int run(const std::vector<std::filesystem::path> &args){
     const FusionFootprintGrid footprint_grid(reader.fixture().fixture);
     std::vector<FusionCandidate> candidates;candidates.reserve(reader.count());
 #endif
-    size_t processed=0,rejected=0;
+    size_t processed=0,rejected=0,recovered_markers=0;
     std::ostringstream frames;frames.imbue(std::locale::classic());frames<<std::setprecision(8);
-    frames<<"frame_index,marker_count,state,view_id,rms_mm,max_error_mm,roi_points\n";
+    frames<<"frame_index,marker_count,state,view_id,rms_mm,max_error_mm,roi_points,used_markers,excluded_marker_id,excluded_error_mm\n";
     while(reader.hasNext()){
       const auto f=reader.next();
       const auto gray=grayImage(f);
@@ -149,13 +150,14 @@ int run(const std::vector<std::filesystem::path> &args){
       const auto tracking=tracker.update(obs);
       size_t accepted=0;
       if(tracking.pose){
+        if(tracking.pose->excluded_marker)++recovered_markers;
         const auto points=sampleRectifiedKinect(reader.camera(),f);
         accepted=model.addFrame(points,tracking.pose->anchors,tracking.view_id);
 #ifdef CF_OPEN3D_FUSION
         if(accepted){
           const auto cells=footprint_grid.measure(reader.fixture().fixture,points,tracking.pose->anchors);
           if(footprintCount(cells))candidates.push_back({processed+1,f.identity.index,reader.lastFrameCrc(),
-            tracking.pose->anchors,tracking.view_id,tracking.pose->rms_mm,accepted,cells});
+            tracking.pose->anchors,tracking.view_id,tracking.pose->rms_mm,accepted,cells,bool(tracking.pose->excluded_marker)});
         }
 #endif
       }
@@ -163,7 +165,7 @@ int run(const std::vector<std::filesystem::path> &args){
       frames<<f.identity.index<<','<<obs.size()<<','<<trackingName(tracking.state)<<',';
       if(tracking.pose)frames<<tracking.view_id<<','<<tracking.pose->rms_mm<<','<<tracking.pose->max_error_mm;
       else frames<<",,";
-      frames<<','<<accepted<<'\n';
+      frames<<','<<accepted;writeMarkerPoseAudit(frames,tracking.pose);frames<<'\n';
       ++processed;
       if(processed%50==0)std::cout<<"Processed "<<processed<<'/'<<reader.count()<<" archived frames ("<<model.pairs()<<" voxel/view pairs)\n";
     }
@@ -214,11 +216,11 @@ int run(const std::vector<std::filesystem::path> &args){
 #ifdef CF_OPEN3D_FUSION
     write("mesh_keyframes.csv",[&](auto &out){
       out.imbue(std::locale::classic());out<<std::setprecision(10);
-      out<<"archive_ordinal,frame_index,view_id,rms_mm,roi_points,footprint_cells,greedy_rank,selected\n";
+      out<<"archive_ordinal,frame_index,view_id,rms_mm,roi_points,footprint_cells,greedy_rank,selected,recovered_marker_fit\n";
       for(size_t i=0;i<candidates.size();++i){
         const auto &c=candidates[i];
         out<<c.ordinal<<','<<c.frame_index<<','<<c.view<<','<<c.rms_mm<<','<<c.roi_points<<','
-           <<footprintCount(c.footprint)<<','<<selection.rank[i]<<','<<(selection.rank[i]?"true":"false")<<'\n';
+           <<footprintCount(c.footprint)<<','<<selection.rank[i]<<','<<(selection.rank[i]?"true":"false")<<','<<(c.recovered_marker_fit?"true":"false")<<'\n';
       }
       return bool(out);
     });
@@ -336,6 +338,7 @@ int run(const std::vector<std::filesystem::path> &args){
       out<<"  \"side\": \""<<reader.side()
          <<"\",\n  \"capture_stop_reason\": \""<<reader.reason()
          <<"\",\n  \"processed_frames\": "<<processed<<",\n  \"pose_rejected_frames\": "<<rejected
+         <<",\n  \"single_marker_recovered_frames\": "<<recovered_markers
          <<",\n  \"frames_with_roi_samples\": "<<model.acceptedFrames()<<",\n  \"accepted_samples\": "<<model.acceptedSamples()
          <<",\n  \"voxel_mm\": "<<config.voxel_mm<<",\n  \"min_views\": "<<config.min_views
          <<",\n  \"max_centroid_deviation_mm\": "<<config.max_centroid_deviation_mm<<",\n  \"voxel_view_budget\": "<<config.pair_budget

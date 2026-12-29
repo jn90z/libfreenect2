@@ -178,7 +178,7 @@ existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
 then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
 The direct Open3D geometry regression passed locally on the official Linux
-CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on the verified baseline; geometric seam CLI passed on the verified baseline; localized-rescan CLI CI is pending. The normal portable ZIP is
+CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on the verified baseline; geometric seam CLI passed on the verified baseline; localized-rescan CLI passed on the verified baseline; current pose update CI is pending. The normal portable ZIP is
 unchanged and does not contain this tool. On Linux, the branch CI acquires
 the versioned upstream SDK and validates its pinned SHA-256. This is a
 developer/CI download, never a runtime operator download.
@@ -262,3 +262,19 @@ physical board actually extends there. Separate sample counts in
 An unscored or coplanar-only seam does not invent a defect location.
 All work runs after capture, locally, and does not modify the
 experimental mesh.
+
+
+### Freehand marker redundancy
+
+For a larger fixture, use a measured arrangement of additional markers
+so that at least five well-spaced known marker centers are visible
+where practical. Three or four can still provide a strict valid pose,
+but do not allow single-marker recovery. If the strict fit fails, five
+or more may recover a unique isolated inconsistent marker; the pose
+must still be determined by current measurements. Review the appended
+used-marker count, excluded marker ID and residual in the pose/frame
+CSV reports. Repeated exclusions warrant checking marker layout,
+lighting, depth occlusion and calibration rather than relaxing tolerances.
+If recovery is ambiguous the scanner rejects the frame; move to regain
+marker visibility. No previous pose is reused. Physical validation and
+markerless freehand tracking remain pending.

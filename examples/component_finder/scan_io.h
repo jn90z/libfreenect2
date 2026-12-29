@@ -162,11 +162,12 @@ inline Manifest readManifest(std::istream &in,const std::filesystem::path &base=
 }
 inline bool writePoseEvents(std::ostream &out,const Manifest &m){
   out.imbue(std::locale::classic());out<<std::setprecision(8);
-  out<<"input_index,marker_count,state,view_id,rms_mm,max_error_mm\n";
+  out<<"input_index,marker_count,state,view_id,rms_mm,max_error_mm,used_markers,excluded_marker_id,excluded_error_mm\n";
   for(const auto &e:m.pose_events){
     out<<e.input_index<<','<<e.marker_count<<','<<trackingName(e.result.state)<<',';
     if(e.result.pose)out<<e.result.view_id<<','<<e.result.pose->rms_mm<<','<<e.result.pose->max_error_mm;
     else out<<",,";
+    writeMarkerPoseAudit(out,e.result.pose);
     out<<'\n';
   }
   return bool(out);

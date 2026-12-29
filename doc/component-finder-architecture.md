@@ -88,7 +88,8 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Conservative frustum admission and seam-strip presence diagnostics; local actual SDK replay-equivalence regression passed.
 - [x] Bounded bidirectional independent halo section distance and normal diagnostics; actual SDK synthetic regression passed.
 - [x] Project localized seam discrepancy and one-sided samples into ranked rescan cells, with distinct reasons, counts and actions (local tests passed).
-- [ ] Verify localized-rescan CLI CI, validate seam accuracy/weld quality physically and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
+- [x] Unique single-marker recovery with redundant current observations, tighter inlier gates and exclusion telemetry; core worker tests passed.
+- [ ] Verify updated pose/detector CLI CI, validate seam accuracy/weld quality physically and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -281,7 +282,9 @@ The engine fits a rigid frame to all known versus measured centers using
 planar orthogonal Procrustes (3x2 polar factor), with no metric rescaling.
 It rejects unknown/duplicate IDs, poor spatial span, reflected orientation,
 inconsistent dimensions or residuals. Maximum residual must not exceed the
-fixture baseline tolerance, and RMS must not exceed 75% of that tolerance.
+fixture baseline tolerance, and RMS must not exceed 75% of that tolerance. The all-observation fit
+is still the first choice; only on failure does the bounded single-marker
+recovery described below run.
 The tolerance is a physical measurement gate, not an estimate of absolute
 accuracy; validate actual thresholds against physical ground truth. An invalid
 observation set never reuses the previous pose. Malformed row syntax fails
@@ -297,7 +300,8 @@ an existing direction reuse its ID, including zoom along the same ray. At the
 coverage heuristic, not proof of independent viewpoints at every surface point.
 
 `pose_events.csv` records every input row's one-based index, marker count,
-tracking state, view ID and fit residuals when accepted. Rejected rows have
+tracking state, view ID and fit residuals when accepted; appended used marker
+count, excluded ID and excluded residual. Rejected rows have
 blank fit fields. Coverage and geometry only use accepted rows. File decoding
 errors for accepted poses are still fatal and no output is created. Serial and
 prefetched replay preserve input order. The native tracking core is reusable
@@ -600,7 +604,7 @@ sidewalls are deliberately excluded from the height-error check. This is a
 noise-free software regression, not a physical metrology result.
 
 The full archive-to-mesh test with OpenCV and Open3D passed in Linux CI
-on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI pending.
+on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI passed on verified baseline; current tracking update CLI pending.
 Remaining work: verify updated CLI/Windows SDK, compare mesh
 coordinates against physically calibrated truth, profile CPU and peak memory,
 validate tile seams and improve spatially diverse keyframe selection, refine poses, attach
@@ -616,8 +620,9 @@ coarse view ID, marker RMS, ROI sample count, archive ordinal, frame index
 and CRC. The footprint grid uses approximately 25 mm cells, with each axis
 capped at 32 cells. A cell denotes at least one valid projected sample,
 not complete geometry. The selector greedily prioritizes previously
-unrepresented cells, then previously unrepresented cell/view pairs, smaller
-marker RMS, larger ROI sample count, and earlier archive ordinal. It stops
+unrepresented cells, then previously unrepresented cell/view pairs,
+full-marker fit before a recovered marker fit, smaller inlier marker RMS,
+larger ROI sample count, and earlier archive ordinal. It stops
 when no new pair can be contributed or 256 frames are selected. The
 chosen frames are reread in chronological archive order, CRC and identity
 checked against the first pass, and integrated with their original accepted
@@ -626,7 +631,7 @@ archive changes or data deletion are performed.
 
 The optional mesh result includes `mesh_keyframes.csv`: candidate ordinal,
 sensor frame index, direction, marker residual, sample and cell counts,
-greedy rank (zero if omitted), and selection flag. The state JSON includes
+greedy rank (zero if omitted), selection flag and appended recovered_marker_fit flag. The state JSON includes
 the grid size, candidate count, observed/selected cells and observed/selected
 cell-view pairs, plus `mesh_selection_budget_limited` when some observed
 pairs are not included. All pose-valid original frames still contribute to
@@ -686,7 +691,7 @@ surface. Thresholds are provisional; no probability/confidence percentage
 is inferred. The model readiness flags remain false. The dependency-free
 tests cover height separation, signed height voxels, a competing closer
 conflicting centroid, a bridge across missing evidence, area/count reports,
-and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI pending.
+and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI passed on verified baseline; current tracking update CLI pending.
 
 
 ### Offline rescan region guidance
@@ -891,4 +896,43 @@ one-sided observations, independent evidence priority, group membership,
 exports and budget/coplanar exclusions. The pinned Open3D analytic
 1.1 m plane has no flagged samples at its ten aligned seams. Physical
 validation, live navigation and rescan archive revision merging remain
-pending. Updated full CLI CI pending.
+pending. Localized-rescan CLI CI passed on the verified baseline.
+
+
+### Redundant current-frame marker recovery
+
+The strict metric Procrustes fit remains the first path; malformed,
+duplicate and unknown observations are rejected, never repaired. With
+5–64 valid observed markers, a failed strict fit can test each possible
+single-marker omission, at most 64 extra bounded fits. All inliers must
+pass the same layout span, handedness and rigid no-rescale checks, with
+maximum residual ≤ 75% and RMS ≤ 50% of fixture baseline tolerance.
+The excluded observation must differ by at least twice the tolerance
+and three times the maximum inlier residual. Calculate its residual
+using the board-relative pose with the calibrated gauge-to-ROI and
+board-plane offset reversed. Exactly one candidate may pass; a second
+plausible exclusion rejects the whole frame. Three/four-marker fits
+retain the strict behavior. No previous pose, multiple exclusion,
+prediction or automatic tolerance increase is permitted.
+
+Pose residuals are inlier residuals when recovered; record
+`used_markers,excluded_marker_id,excluded_error_mm` as appended fields in
+pose_events.csv, live_frames.csv, replay_frames.csv and
+consensus_frames.csv. Full fits leave exclusion blank; rejected fits
+leave all three blank. The observer emits all observations unchanged
+and reports recovery on stderr. The mesh candidate CSV appends
+recovered_marker_fit, and equivalent spatial/view coverage favors the
+full fit before comparing residuals. Recovered frames may contribute
+unique coverage. Finalizer state includes single_marker_recovered_frames.
+No capture archive format or readiness flag changes.
+
+Synthetic core tests cover exact clean data, a tilted shifted fixture
+with a 30 mm outlier, insufficient redundancy, malformed IDs, invalid
+coordinates, two inconsistent observations, competing exclusions and
+loss/reacquisition. Worker tests show a recovered frame integrates and
+a rejected one cannot change the retained model. The optional OpenCV
+detector self-test adds five printed synthetic marker images with one
+incorrect depth patch; updated detector/CLI CI pending (no local OpenCV
+development SDK). Physical thresholds require calibration tests; a
+consistent but biased fit can still pass. This is not markerless SLAM,
+temporal odometry, or a demonstration of physical metric accuracy.

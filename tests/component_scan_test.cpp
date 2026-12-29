@@ -111,6 +111,47 @@ int main(){
     check(tracker.update({}).state==TrackingState::lost,"tracking loss");
     auto recovered=tracker.update(tilted);
     check(recovered.pose&&recovered.state==TrackingState::reacquired&&recovered.view_id!=acquired.view_id,"tracking recovery at new angle");
+    // Recovery uses only current-frame metric evidence and must identify
+    // exactly one excluded observation. Preserve ROI and plane offsets.
+    auto redundant=profile;redundant.markers.push_back({14,200,0,10});
+    std::vector<MarkerObservation> five;
+    for(const auto &m:redundant.markers)
+      five.push_back({m.id,plus(plus(Vec3{.1,0,1},Vec3{c45,0,c45}*(m.x_mm/1000)),Vec3{0,-1,0}*(m.y_mm/1000))});
+    const auto good=fitMarkerPoseRobust(redundant,five);
+    check(good&&good->used_markers==5&&!good->excluded_marker,"clean redundant fit");
+    auto outlier=five;outlier[3].camera_m.z+=.03;
+    check(!fitMarkerPose(redundant,outlier),"strict fit rejects outlier");
+    const auto robust=fitMarkerPoseRobust(redundant,outlier);
+    check(robust&&robust->used_markers==4&&robust->excluded_marker==13&&
+      robust->excluded_error_mm&&std::abs(*robust->excluded_error_mm-30)<1e-7&&
+      norm(robust->anchors.origin-good->anchors.origin)<1e-9,"unique recovery in tilted shifted fixture");
+    std::ostringstream pose_audit;writeMarkerPoseAudit(pose_audit,robust);
+    check(pose_audit.str().find(",4,13,30")!=std::string::npos,"exclusion audit");
+    auto too_few=outlier;too_few.pop_back();
+    check(!fitMarkerPoseRobust(redundant,too_few),"no recovery without redundancy");
+    auto two_bad=outlier;two_bad[4].camera_m.z-=.04;
+    check(!fitMarkerPoseRobust(redundant,two_bad),"multiple bad observations not repaired");
+    auto duplicate=outlier;duplicate[3].id=10;
+    check(!fitMarkerPoseRobust(redundant,duplicate),"malformed duplicate cannot be excluded");
+    duplicate=outlier;duplicate[3].id=999;
+    check(!fitMarkerPoseRobust(redundant,duplicate),"unknown ID cannot be excluded");
+    duplicate=outlier;duplicate[3].camera_m.z=-1;
+    check(!fitMarkerPoseRobust(redundant,duplicate),"invalid coordinate cannot be excluded");
+    // Three common collinear markers, two noncollinear markers support
+    // competing rigid rotations about the same axis. Both exclusions
+    // fit but neither is uniquely justified, so fail closed.
+    std::vector<MarkerObservation> ambiguous{{10,{0,0,1}},{11,{.1,0,1}},
+      {12,{0,-.1,1}},{13,{.1,-.1*c45,1+.1*c45}},{14,{.2,0,1}}};
+    auto exclude12=ambiguous;exclude12.erase(exclude12.begin()+2);
+    auto exclude13=ambiguous;exclude13.erase(exclude13.begin()+3);
+    check(fitMarkerPose(redundant,exclude12)&&fitMarkerPose(redundant,exclude13)&&
+      !fitMarkerPoseRobust(redundant,ambiguous),"competing exclusions rejected");
+    PoseTracker robust_tracker(redundant);
+    const auto recovered_tracking=robust_tracker.update(outlier);
+    check(recovered_tracking.pose&&recovered_tracking.pose->excluded_marker==13,"tracker recovers fresh pose");
+    const auto lost_robust=robust_tracker.update(ambiguous);
+    check(!lost_robust.pose&&lost_robust.state==TrackingState::lost,"ambiguous frame cannot reuse pose");
+    check(robust_tracker.update(five).state==TrackingState::reacquired,"absolute reacquisition");
     ViewDirections directions;
     check(directions.assign({0,0,1})==directions.assign({0,0,2}),"zoom does not add view");
     check(directions.assign({.01,0,1})==0,"jitter does not add view");
