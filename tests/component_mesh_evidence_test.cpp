@@ -3,13 +3,18 @@
 using namespace component_finder::scan;
 static void check(bool ok,const char *msg){if(!ok)throw std::runtime_error(msg);}
 static Sample sample(double x,double y,double z){return {{x/1000,-y/1000,1-z/1000},{}};}
+static std::vector<Sample> shifted(std::vector<Sample> points){
+  for(auto &p:points)p.position.x+=.5;
+  return points;
+}
 int main(){
   try{
     const Fixture f{100,100,5,100,100,1,5,50,5,2,.75};
     const AnchorTriplet a{{0,0,1},{.1,0,1},{0,-.1,1}};
+    const AnchorTriplet b{{.5,0,1},{.6,0,1},{.5,-.1,1}};
     SurfaceConsensus m(f,{5,.5,2,100});
     m.addFrame({sample(2,2,0),sample(22,2,0),sample(41,2,0),sample(62,2,-2)},a,0);
-    m.addFrame({sample(2,2,0),sample(43,2,0),sample(62,2,-2)},a,1);
+    m.addFrame(shifted({sample(2,2,0),sample(43,2,0),sample(62,2,-2)}),b,1);
     MeshEvidenceIndex index(f,m);
     check(index.nearest({2,2,0}).status==MeshSupport::supported,"multiview");
     check(index.nearest({22,2,0}).status==MeshSupport::insufficient,"single view");
@@ -22,7 +27,7 @@ int main(){
     check(!index.nearest({-1,2,0}).distance_mm,"outside ROI");
     SurfaceConsensus neighboring(f,{5,.5,2,100});
     neighboring.addFrame({sample(4,2,0),sample(6,2,0)},a,0);
-    neighboring.addFrame({sample(4,2,0),sample(8,2,0)},a,1);
+    neighboring.addFrame(shifted({sample(4,2,0),sample(8,2,0)}),b,1);
     MeshEvidenceIndex closer(f,neighboring);
     check(closer.nearest({6.9,2,0}).status==MeshSupport::disagreement,
           "closer conflicting voxel cannot be hidden by nearby supported voxel");

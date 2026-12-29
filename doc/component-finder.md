@@ -178,7 +178,7 @@ existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
 then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
 The direct Open3D geometry regression passed locally on the official Linux
-CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on the verified baseline; geometric seam CLI passed on the verified baseline; localized-rescan CLI passed on the verified baseline; current pose update CI is pending. The normal portable ZIP is
+CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on the verified baseline; geometric seam CLI passed on the verified baseline; localized-rescan CLI passed on the verified baseline; pose update CI passed on the verified baseline; local-direction finalizer CI is pending. The normal portable ZIP is
 unchanged and does not contain this tool. On Linux, the branch CI acquires
 the versioned upstream SDK and validates its pinned SHA-256. This is a
 developer/CI download, never a runtime operator download.
@@ -278,3 +278,18 @@ lighting, depth occlusion and calibration rather than relaxing tolerances.
 If recovery is ambiguous the scanner rejects the frame; move to regain
 marker visibility. No previous pose is reused. Physical validation and
 markerless freehand tracking remain pending.
+
+
+### Local viewing angles
+
+The offline finalizer now checks each observed voxel's viewing angle
+relative to the actual camera position rather than trusting the global
+view ID. A move that is useful for one end of a long board may not
+provide a new view of the other. `voxel_evidence.csv` appends the maximum
+separation between local viewing representatives, blank for a single
+view. The model-state schema is now 2; regenerate older results from
+their unchanged evidence archives to compare this policy. Twenty degrees
+is a provisional direction-clustering threshold, not a measurement
+accuracy guarantee. This is observed-surface evidence; it cannot tell
+whether a hidden component or surface exists. Live preview remains
+coarse and physical validation is pending.

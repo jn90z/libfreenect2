@@ -6,15 +6,20 @@ static Sample sample(double x,double y,double z=0){return {{x/1000,-y/1000,1-z/1
 static TriangleEvidence face(double x,double y,MeshSupport status){
   TriangleEvidence f;f.center_mm={x,y,0};f.status=status;return f;
 }
+static std::vector<Sample> shifted(std::vector<Sample> points){
+  for(auto &p:points)p.position.x+=.5;
+  return points;
+}
 int main(){
   try{
     const Fixture fixture{100,75,5,100,100,1,5,50,5,2,.75};
     const AnchorTriplet anchors{{0,0,1},{.1,0,1},{0,-.1,1}};
+    const AnchorTriplet translated{{.5,0,1},{.6,0,1},{.5,-.1,1}};
     SurfaceConsensus model(fixture,{5,.5,2,100});
     model.addFrame({sample(2,2),sample(27,2),sample(52,2),sample(77,2),
       sample(2,27),sample(27,27),sample(77,52),sample(2,52)},anchors,0);
-    model.addFrame({sample(4,2),sample(27,2),sample(52,2),
-      sample(2,27),sample(27,27),sample(77,52),sample(2,52)},anchors,1);
+    model.addFrame(shifted({sample(4,2),sample(27,2),sample(52,2),
+      sample(2,27),sample(27,27),sample(77,52),sample(2,52)}),translated,1);
     RescanMap map(fixture,model);
     // Cell (0,0) has contradictory consensus even though its face is green.
     map.addFace(face(2,2,MeshSupport::supported));

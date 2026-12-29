@@ -77,9 +77,11 @@ int selfTest(){
   const int result=run({root/"evidence",root/"result"});
   if(result!=0)throw std::runtime_error("Synthetic archive detector-to-consensus failed");
   const auto state=archiveText(root/"result"/"model_state.json");
-  if(state.find("\"ready_for_automatic_identification\": false")==std::string::npos||
+  if(state.find("\"schema\": 2,")==std::string::npos||
+     state.find("\"ready_for_automatic_identification\": false")==std::string::npos||
      state.find("\"frames_with_roi_samples\": 3")==std::string::npos||
-     state.find("\"single_marker_recovered_frames\": 0,")==std::string::npos)
+     state.find("\"single_marker_recovered_frames\": 0,")==std::string::npos||
+     state.find("\"consensus_view_policy\": \"voxel_local_fixed_ray_clusters\"")==std::string::npos)
     throw std::runtime_error("Synthetic finalization state invalid");
 #ifdef CF_OPEN3D_FUSION
   if(state.find("\"mesh_is_verified_geometry\": false")==std::string::npos||
@@ -120,7 +122,7 @@ int run(const std::vector<std::filesystem::path> &args){
     std::cout<<"ComponentFinderFinalize <finalized-evidence-folder> <new-output-folder>\n"
 #endif
       <<"  [--voxel-mm 0.5..100] [--min-views 2..64] [--max-spread-mm N] [--max-pairs N]\n"
-      <<"Offline equal-view surface consensus; derived observed points, not a final model or BOM.\n";
+      <<"Offline voxel-local angular surface consensus; derived observed points, not a final model or BOM.\n";
 #ifdef CF_OPEN3D_FUSION
     std::cout<<"ComponentFinderMesh adds an experimental CPU TSDF mesh (8M voxels per tile, at most 256 spatially selected frames).\n";
 #endif
@@ -283,7 +285,7 @@ int run(const std::vector<std::filesystem::path> &args){
 #endif
     write("model_state.json",[&](auto &out){
       out.imbue(std::locale::classic());out<<std::setprecision(10);
-      out<<"{\n  \"schema\": 1,\n  \"stage\": \"measured_consensus\",\n";
+      out<<"{\n  \"schema\": 2,\n  \"stage\": \"measured_consensus\",\n";
 #ifdef CF_OPEN3D_FUSION
       out<<"  \"experimental_mesh\": \"experimental_mesh.ply\",\n"
          <<"  \"mesh_backend\": \"Open3D 0.18.0 CPU UniformTSDFVolume\",\n"
@@ -341,7 +343,8 @@ int run(const std::vector<std::filesystem::path> &args){
          <<",\n  \"single_marker_recovered_frames\": "<<recovered_markers
          <<",\n  \"frames_with_roi_samples\": "<<model.acceptedFrames()<<",\n  \"accepted_samples\": "<<model.acceptedSamples()
          <<",\n  \"voxel_mm\": "<<config.voxel_mm<<",\n  \"min_views\": "<<config.min_views
-         <<",\n  \"max_centroid_deviation_mm\": "<<config.max_centroid_deviation_mm<<",\n  \"voxel_view_budget\": "<<config.pair_budget
+         <<",\n  \"max_centroid_deviation_mm\": "<<config.max_centroid_deviation_mm<<",\n  \"consensus_view_policy\": \"voxel_local_fixed_ray_clusters\",\n  \"consensus_view_separation_deg\": "<<local_view_angle_deg
+         <<",\n  \"voxel_view_budget\": "<<config.pair_budget
          <<",\n  \"voxel_view_pairs\": "<<model.pairs()<<",\n  \"observed_voxels\": "<<counts.observed
          <<",\n  \"supported_voxels\": "<<counts.supported<<",\n  \"insufficient_view_voxels\": "<<counts.insufficient_views
          <<",\n  \"disagreement_voxels\": "<<counts.disagreement

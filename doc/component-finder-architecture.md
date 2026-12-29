@@ -75,7 +75,8 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Capture-local versioned keyframe archive, camera/fixture snapshots, completion metadata and sensor-free replay; separate evidence from catalog.
 - [ ] Add per-project scan revisions, resume and recovery/checkpointing; recover incomplete archives without presenting them as finalized.
 - [x] Derive coarse session viewpoint IDs from fitted marker poses and apply residual/degeneracy checks; report tracking loss and reacquisition during replay.
-- [ ] Add per-surface viewing direction, uncertainty and live relocalization from synchronized images; coarse global viewpoint IDs are not proof of independent per-cell geometry.
+- [x] Add voxel-local angular viewing direction clusters to the offline measured consensus; synthetic long-board test passed.
+- [ ] Add per-surface incidence, occlusion, calibrated uncertainty and live relocalization from synchronized images; coarse global viewpoint IDs are not proof of independent per-cell geometry.
 - [ ] Gate: live and replay paths produce equivalent processing from the same calibrated frames; invalid poses cannot update coverage.
 
 ### P2 — guided acquisition and post-capture reconstruction
@@ -89,7 +90,7 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Bounded bidirectional independent halo section distance and normal diagnostics; actual SDK synthetic regression passed.
 - [x] Project localized seam discrepancy and one-sided samples into ranked rescan cells, with distinct reasons, counts and actions (local tests passed).
 - [x] Unique single-marker recovery with redundant current observations, tighter inlier gates and exclusion telemetry; core worker tests passed.
-- [ ] Verify updated pose/detector CLI CI, validate seam accuracy/weld quality physically and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
+- [ ] Verify updated local-direction finalizer CLI CI, validate seam accuracy/weld quality physically and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -504,14 +505,14 @@ worker, OCR, CAD matching and catalog are not involved. Read and validate all
 archived frames before creating the derived result directory.
 
 For each spatial voxel, hold one streaming centroid, color mean, sample count
-and Welford within-view squared deviation per coarse view ID. Each direction
+and Welford within-view squared deviation per voxel-local direction cluster. Each direction
 contributes equally to the derived centroid/color regardless of sample count
 or repeated frames; samples within a direction are averaged. Across-direction
 centroid RMS and maximum deviation from their mean, and within-direction RMS,
 remain separate metrics. These describe local agreement at the chosen voxel
 scale, **not absolute accuracy, independent calibrated uncertainty, or
-proof of true surface completeness**. Direction IDs are the existing global
-20-degree heuristic, not per-surface independence. Voxel boundaries can split
+proof of true surface completeness**. The offline direction policy uses
+actual camera-to-voxel rays, not global session view IDs. Voxel boundaries can split
 a real surface, and points inside one voxel can represent multiple surfaces;
 no pose optimization, robust outlier removal beyond the support gates, or
 interpolation of missing regions is claimed.
@@ -533,12 +534,14 @@ Outputs:
   Coordinates in meters. No faces or inferred hidden geometry.
 - `voxel_evidence.csv`: all observed voxel aggregates with counts, centroid
   in mm, between/within-view spread and supported/insufficient/disagreement
-  state. Absent voxels are unknown, not free space.
+  state, with appended maximum local representative angle in degrees
+  (blank for a single view). Absent voxels are unknown, not free space.
 - `consensus_frames.csv`: per input frame marker count, pose state/residuals
   and accepted ROI point count.
 - `camera.cfcamera`, `fixture.cffixture`, `source.txt`: local input calibration
   snapshots and source archive path; preserve the input archive separately.
-- `model_state.json` (written last): input/frame counts, thresholds, support
+- `model_state.json` (written last, schema 2): view policy and separation
+  angle, input/frame counts, thresholds, support
   statistics, capture stop reason, `geometry_complete=false`,
   `ready_for_automatic_identification=false`, `bom_complete=false`. An empty
   supported surface returns nonzero with diagnostic exports. A failed budget,
@@ -604,7 +607,7 @@ sidewalls are deliberately excluded from the height-error check. This is a
 noise-free software regression, not a physical metrology result.
 
 The full archive-to-mesh test with OpenCV and Open3D passed in Linux CI
-on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI passed on verified baseline; current tracking update CLI pending.
+on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI passed on verified baseline; tracking update CLI passed on verified baseline; current local-direction finalizer CLI pending.
 Remaining work: verify updated CLI/Windows SDK, compare mesh
 coordinates against physically calibrated truth, profile CPU and peak memory,
 validate tile seams and improve spatially diverse keyframe selection, refine poses, attach
@@ -668,7 +671,7 @@ sample labels, in the following order:
 
 | Label | Color | Interpretation |
 | --- | --- | --- |
-| near_multiview_consensus | Green | All seven locations near consensus meeting its coarse-view and spread gates |
+| near_multiview_consensus | Green | All seven locations near consensus meeting its voxel-local view and spread gates |
 | insufficient_views | Amber | Some locations have too few distinct viewing directions |
 | no_nearby_evidence | Gray | Some locations have no nearby recorded centroid, or a degenerate face has no area |
 | view_disagreement | Red | At least one nearest centroid has conflicting coarse-view observations |
@@ -691,7 +694,7 @@ surface. Thresholds are provisional; no probability/confidence percentage
 is inferred. The model readiness flags remain false. The dependency-free
 tests cover height separation, signed height voxels, a competing closer
 conflicting centroid, a bridge across missing evidence, area/count reports,
-and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI passed on verified baseline; current tracking update CLI pending.
+and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI passed on verified baseline; tracking update CLI passed on verified baseline; current local-direction finalizer CLI pending.
 
 
 ### Offline rescan region guidance
@@ -932,7 +935,48 @@ coordinates, two inconsistent observations, competing exclusions and
 loss/reacquisition. Worker tests show a recovered frame integrates and
 a rejected one cannot change the retained model. The optional OpenCV
 detector self-test adds five printed synthetic marker images with one
-incorrect depth patch; updated detector/CLI CI pending (no local OpenCV
-development SDK). Physical thresholds require calibration tests; a
+incorrect depth patch; detector/CLI CI passed on the verified baseline. Physical thresholds require calibration tests; a
 consistent but biased fit can still pass. This is not markerless SLAM,
 temporal odometry, or a demonstration of physical metric accuracy.
+
+
+### Voxel-local angular evidence (offline consensus, schema 2)
+
+The camera optical center is transformed into fixture millimeters by the
+same accepted rigid pose used for the depth samples. For every observed
+voxel, normalize its center-to-camera ray. Assign it to the most aligned
+fixed representative if within 20 degrees; otherwise append a local
+direction cluster, at most 64 per voxel. The first accepted ray of
+each cluster stays fixed, preventing gradual representative drift.
+At the cap, reuse the closest representative. Compute this assignment
+once per observed voxel per frame; pixels in a voxel share the
+assignment. The validated session-wide view ID remains available
+for capture telemetry and coarse TSDF keyframe selection but does not
+establish local consensus support. The ordered archive makes the greedy
+clustering deterministic; different ordering can change the clustering.
+Local view representatives are separated, not a proof of independent
+measurement errors or normal incidence.
+
+Equal cluster weighting and centroid spread gates are unchanged.
+A bounded ordered voxel map holds vectors of view accumulators (the
+existing explicit pair budget now counts local clusters); vector
+allocation overhead and capacity are not a measured RAM guarantee.
+Cache minimum representative dot product when creating clusters so
+reporting their maximum angle adds no quadratic export pass.
+Exhaustion invalidates the job, as before. CSV columns are appended,
+not reordered. Model state schema increments to 2 because existing
+view_count and downstream evidence labels now mean local direction
+clusters rather than global session labels. It records
+consensus_view_policy=voxel_local_fixed_ray_clusters and
+consensus_view_separation_deg=20. Older derived outputs can be
+regenerated from their unchanged source archive.
+
+A 1.2 m synthetic board at 500 mm standoff with 200 mm lateral
+camera travel has two separated views of the near patch but one
+cluster at the distant patch under the same global label. Other tests
+verify changed global labels and nearly collinear zoom cannot create
+support; equal weighting, local disagreement, map labels and budget
+failure still work. This only measures angular diversity at observed
+voxels; it does not determine occluded geometry, board outlines,
+surface normals, incidence or a complete model. Updated finalizer/mesh
+CLI CI pending; physical thresholds and resource usage remain unverified.
