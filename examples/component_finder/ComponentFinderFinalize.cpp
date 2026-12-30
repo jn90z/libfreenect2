@@ -8,6 +8,7 @@
 #include "open3d_fusion.h"
 #include "fusion_keyframes.h"
 #include "mesh_evidence.h"
+#include "mesh_visibility.h"
 #include "rescan_guidance.h"
 #endif
 #include <charconv>
@@ -89,6 +90,10 @@ int selfTest(){
      state.find("\"mesh_selection_budget_limited\": false")==std::string::npos||
      !std::filesystem::is_regular_file(root/"result"/"mesh_keyframes.csv")||
      !std::filesystem::is_regular_file(root/"result"/"mesh_evidence.csv")||
+     !std::filesystem::is_regular_file(root/"result"/"mesh_visibility.csv")||
+     !std::filesystem::is_regular_file(root/"result"/"mesh_visibility_frames.csv")||
+     state.find("\"mesh_visibility_frames\": 2,")==std::string::npos||
+     state.find("\"mesh_visibility_budget_limited\": false")==std::string::npos||
      !std::filesystem::is_regular_file(root/"result"/"mesh_evidence.ply")||
      !std::filesystem::is_regular_file(root/"result"/"rescan_cells.csv")||
      !std::filesystem::is_regular_file(root/"result"/"rescan_regions.csv")||
@@ -196,6 +201,20 @@ int run(const std::vector<std::filesystem::path> &args){
     const auto &mesh=reconstruction.mesh;
     if(mesh->triangles_.size()>max_mesh_audit_triangles)
       throw std::runtime_error("Mesh audit triangle budget exceeded; use coarser voxel size");
+    const auto triangleAt=[&](size_t i){
+      std::array<Vec3,3> points;
+      for(int j=0;j<3;++j){
+        const auto &v=mesh->vertices_.at(size_t(mesh->triangles_.at(i)[j]));
+        points[size_t(j)]={v.x()*1000,v.y()*1000,v.z()*1000};
+      }
+      return points;
+    };
+    const auto visibility=auditMeshVisibility(reader.fixture().fixture,reader.camera(),mesh->triangles_.size(),
+      selection.indices.size(),config.voxel_mm,[&](size_t i){
+        const auto &c=candidates[selection.indices[i]];
+        return std::make_pair(reader.reread(c.ordinal,c.crc,c.frame_index),c.anchors);
+      },triangleAt);
+    VisibilityTotals visibility_totals;
     MeshEvidenceTotals evidence_totals;
     RescanMap rescan(reader.fixture().fixture,model);
 #endif
@@ -230,17 +249,17 @@ int run(const std::vector<std::filesystem::path> &args){
       std::ofstream csv(args[1]/"mesh_evidence.csv",std::ios::binary);
       std::ofstream ply(args[1]/"mesh_evidence.ply",std::ios::binary);
       if(!csv||!ply)throw std::runtime_error("Cannot open mesh evidence output");
-      evidence_totals=writeMeshEvidence(csv,ply,mesh_evidence,mesh->triangles_.size(),[&](size_t i){
-        std::array<Vec3,3> points;
-        for(int j=0;j<3;++j){
-          const auto &v=mesh->vertices_.at(size_t(mesh->triangles_.at(i)[j]));
-          points[size_t(j)]={v.x()*1000,v.y()*1000,v.z()*1000}; // Open3D meters -> mm
-        }
-        return points;
-      },[&](const TriangleEvidence &face){rescan.addFace(face);});
+      evidence_totals=writeMeshEvidence(csv,ply,mesh_evidence,mesh->triangles_.size(),triangleAt,
+        [&](const TriangleEvidence &face){rescan.addFace(face);});
       csv.close();ply.close();
       if(!csv||!ply)throw std::runtime_error("Cannot finish mesh evidence output");
     }
+    write("mesh_visibility.csv",[&](auto &out){visibility_totals=writeMeshVisibility(out,visibility);return bool(out);});
+    write("mesh_visibility_frames.csv",[&](auto &out){
+      out.imbue(std::locale::classic());out<<"archive_ordinal,frame_index\n";
+      for(auto i:visibility.selected_indices){const auto &c=candidates[selection.indices[i]];out<<c.ordinal<<','<<c.frame_index<<'\n';}
+      return bool(out);
+    });
     write("mesh_tiles.csv",[&](auto &out){
       out.imbue(std::locale::classic());out<<std::setprecision(10);
       out<<"tile_index,x_min_mm,y_min_mm,x_max_mm,y_max_mm,volume_voxels,frame_integrations,owned_triangles,culled_frames,elapsed_ms\n";
@@ -315,6 +334,20 @@ int run(const std::vector<std::filesystem::path> &args){
          <<"  \"mesh_tiles_csv\": \"mesh_tiles.csv\",\n"
          <<"  \"mesh_seams_validated\": false,\n"
          <<"  \"mesh_triangles\": "<<mesh->triangles_.size()<<",\n"
+         <<"  \"mesh_visibility_csv\": \"mesh_visibility.csv\",\n"
+         <<"  \"mesh_visibility_frames_csv\": \"mesh_visibility_frames.csv\",\n"
+         <<"  \"mesh_visibility_frames\": "<<visibility.selected_indices.size()<<",\n"
+         <<"  \"mesh_visibility_available_frames\": "<<visibility.available_frames<<",\n"
+         <<"  \"mesh_visibility_face_frame_tests\": "<<visibility.faces.size()*visibility.selected_indices.size()<<",\n"
+         <<"  \"mesh_visibility_budget_limited\": "<<(visibility.budgetLimited()?"true":"false")<<",\n"
+         <<"  \"mesh_visibility_depth_tolerance_mm\": "<<visibility.tolerance_mm<<",\n"
+         <<"  \"mesh_visibility_front_angle_deg\": 60,\n"
+         <<"  \"mesh_visibility_front_faces\": "<<visibility_totals.front_faces<<",\n"
+         <<"  \"mesh_visibility_grazing_only_faces\": "<<visibility_totals.grazing_only_faces<<",\n"
+         <<"  \"mesh_visibility_backface_only_faces\": "<<visibility_totals.backface_only_faces<<",\n"
+         <<"  \"mesh_visibility_unmatched_faces\": "<<visibility_totals.unmatched_faces<<",\n"
+         <<"  \"mesh_visibility_conflict_faces\": "<<visibility_totals.conflict_faces<<",\n"
+         <<"  \"mesh_visibility_occluded_faces\": "<<visibility_totals.occluded_faces<<",\n"
          <<"  \"mesh_evidence_csv\": \"mesh_evidence.csv\",\n"
          <<"  \"mesh_evidence_preview\": \"mesh_evidence.ply\",\n"
          <<"  \"mesh_evidence_radius_mm\": "<<mesh_evidence.radiusMm()<<",\n"

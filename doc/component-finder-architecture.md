@@ -76,7 +76,8 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [ ] Add per-project scan revisions, resume and recovery/checkpointing; recover incomplete archives without presenting them as finalized.
 - [x] Derive coarse session viewpoint IDs from fitted marker poses and apply residual/degeneracy checks; report tracking loss and reacquisition during replay.
 - [x] Add voxel-local angular viewing direction clusters to the offline measured consensus; synthetic long-board test passed.
-- [ ] Add per-surface incidence, occlusion, calibrated uncertainty and live relocalization from synchronized images; coarse global viewpoint IDs are not proof of independent per-cell geometry.
+- [x] Add bounded projective mesh-centroid incidence and occlusion/depth-conflict diagnostics against selected raw-depth frames (core tests passed).
+- [ ] Validate full-surface visibility, calibrated uncertainty and live relocalization from synchronized images; coarse global viewpoint IDs are not proof of independent per-cell geometry.
 - [ ] Gate: live and replay paths produce equivalent processing from the same calibrated frames; invalid poses cannot update coverage.
 
 ### P2 — guided acquisition and post-capture reconstruction
@@ -90,7 +91,7 @@ Data limits are explicit (500,000 coverage cells, 1,000,000 points per frame/vox
 - [x] Bounded bidirectional independent halo section distance and normal diagnostics; actual SDK synthetic regression passed.
 - [x] Project localized seam discrepancy and one-sided samples into ranked rescan cells, with distinct reasons, counts and actions (local tests passed).
 - [x] Unique single-marker recovery with redundant current observations, tighter inlier gates and exclusion telemetry; core worker tests passed.
-- [ ] Verify updated local-direction finalizer CLI CI, validate seam accuracy/weld quality physically and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
+- [ ] Verify updated visibility mesh CLI CI, validate seam accuracy/weld quality physically and Windows packaging/redistribution; refine tracking with proven RGB-D odometry or known fiducial pose.
 - [x] Freeze a versioned registered-frame archive after acquisition stops, with a completion marker required by replay.
 - [x] Add a separate post-capture consensus job using equal-view weighted voxel centroids with explicit support/disagreement gates and hard memory-count cap. Core and optional detector-to-consensus CI passed on the verified baseline.
 - [ ] Add cancellable post-capture measured mesh/model finalization and validated identification readiness.
@@ -607,7 +608,7 @@ sidewalls are deliberately excluded from the height-error check. This is a
 noise-free software regression, not a physical metrology result.
 
 The full archive-to-mesh test with OpenCV and Open3D passed in Linux CI
-on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI passed on verified baseline; tracking update CLI passed on verified baseline; current local-direction finalizer CLI pending.
+on the verified baseline. The updated selection CLI test also passed on the verified baseline. The audit-enabled CLI also passed; the rescan-enabled CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI passed on verified baseline; tracking update CLI passed on verified baseline; local-direction finalizer CLI passed on verified baseline; visibility mesh CLI pending.
 Remaining work: verify updated CLI/Windows SDK, compare mesh
 coordinates against physically calibrated truth, profile CPU and peak memory,
 validate tile seams and improve spatially diverse keyframe selection, refine poses, attach
@@ -694,7 +695,7 @@ surface. Thresholds are provisional; no probability/confidence percentage
 is inferred. The model readiness flags remain false. The dependency-free
 tests cover height separation, signed height voxels, a competing closer
 conflicting centroid, a bridge across missing evidence, area/count reports,
-and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI passed on verified baseline; tracking update CLI passed on verified baseline; current local-direction finalizer CLI pending.
+and output limits. The audit-enabled end-to-end CLI passed on the verified baseline; the rescan CLI also passed; the tile-enabled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on verified baseline; geometric seam CLI passed on verified baseline; localized rescan CLI passed on verified baseline; tracking update CLI passed on verified baseline; local-direction finalizer CLI passed on verified baseline; visibility mesh CLI pending.
 
 
 ### Offline rescan region guidance
@@ -978,5 +979,57 @@ verify changed global labels and nearly collinear zoom cannot create
 support; equal weighting, local disagreement, map labels and budget
 failure still work. This only measures angular diversity at observed
 voxels; it does not determine occluded geometry, board outlines,
-surface normals, incidence or a complete model. Updated finalizer/mesh
-CLI CI pending; physical thresholds and resource usage remain unverified.
+surface normals, incidence or a complete model. Local-direction finalizer/mesh
+CLI CI passed; physical thresholds and resource usage remain unverified.
+
+
+### Projective mesh visibility diagnostic
+
+After mesh reconstruction, replay a bounded subset of the same
+checksum-verified selected archive frames. For each extracted triangle
+centroid (fixture mm), transform by the accepted rigid pose to camera
+coordinates and project with corrected integer-center Kinect intrinsics.
+Use the raw registered optical-axis depth, not ROI-masked TSDF depth, so
+even an occluder outside the ROI can hide the candidate. A full 3x3
+pixel neighborhood is required, with at least five valid depth samples.
+If its spread exceeds twice the provisional tolerance, record a depth
+edge rather than averaging across an occlusion. Otherwise use median
+depth and compare with expected camera Z. A nearer depth suggests
+occlusion; a farther depth suggests conflict with the candidate
+surface; absent/invalid depth, outside image and degenerate triangles
+are separate states. These are point samples, not full triangle
+visibility or proof of free space.
+
+When depth agrees within max(5 mm, voxel pitch), compare the oriented
+triangle normal with the centroid-to-camera ray. Angle <=60 degrees
+is a front match, 60–90 degrees a grazing match, and a nonpositive
+dot product a backface match (possibly mesh winding disagreement).
+Report all outcomes independently for every face and best front
+incidence if defined. These are provisional diagnostic limits, not a
+calibrated Kinect uncertainty model. Do not use depth-match counts as
+independent angular evidence: all tested frames are reconstruction
+sources. No geometry, evidence label, readiness or rescan-map changes.
+
+Limit the entire audit to 20 million face/frame tests and <=256
+mesh-selected frames; when necessary uniformly sample the ordered
+selected-frame list, keeping end indices when two or more fit (midpoint
+when one fits). Every audited frame scores every triangle, not only a
+prefix. Frame buffer is released after each pass; per-face state is
+nine uint16 counters and a float (bounded by 2M triangle cap, not
+measured RAM). `mesh_visibility_frames.csv` records actual archive
+ordinals and frame IDs; `mesh_visibility.csv` records face-indexed
+counts and best front angle in degrees (blank if unavailable). State
+JSON schema 2 receives additive fields for sampled/available frames,
+budget-limited status, diagnostic thresholds, mutually exclusive
+front/grazing/backface/unmatched categories in that priority order,
+and nonexclusive conflict/occluded counts. A matched face can also be
+occluded or contradicted in another tested frame. Omitted frames are
+not treated as observations.
+
+Core synthetic tests cover front/grazing/backface, invalid/mixed
+depth, nearer and farther surfaces, out-of-frame, degeneracy, invalid
+pose, CSV and explicit work subsampling. The actual pinned Open3D plane
+regression verified raw-depth agreement for all 8,322 extracted triangle
+centroids and no depth conflicts in the analytic plane.
+Full mesh CLI CI and physical validation remain pending; future work
+will localize conflicting observations in revision-safe rescan guidance.

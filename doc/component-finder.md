@@ -178,7 +178,7 @@ existing source build with `-DCOMPONENT_FINDER_OPENCV=ON` and
 if required. Build `ComponentFinderMesh` and `component_mesh_geometry_test`,
 then run `ctest --test-dir build -R '^component_mesh_(geometry|synthetic)$' --output-on-failure`.
 The direct Open3D geometry regression passed locally on the official Linux
-CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on the verified baseline; geometric seam CLI passed on the verified baseline; localized-rescan CLI passed on the verified baseline; pose update CI passed on the verified baseline; local-direction finalizer CI is pending. The normal portable ZIP is
+CPU SDK; full archive-to-mesh CLI CI passed on the verified baseline. The updated keyframe selection CLI also passed; the surface-audit CLI also passed on the verified baseline; the rescan CLI also passed; the tiled CLI also passed on the verified baseline; admission/seam-strip diagnostics CLI passed on the verified baseline; geometric seam CLI passed on the verified baseline; localized-rescan CLI passed on the verified baseline; pose update CI passed on the verified baseline; local-direction finalizer CI passed on the verified baseline; projective visibility mesh CLI CI is pending. The normal portable ZIP is
 unchanged and does not contain this tool. On Linux, the branch CI acquires
 the versioned upstream SDK and validates its pinned SHA-256. This is a
 developer/CI download, never a runtime operator download.
@@ -293,3 +293,19 @@ is a provisional direction-clustering threshold, not a measurement
 accuracy guarantee. This is observed-surface evidence; it cannot tell
 whether a hidden component or surface exists. Live preview remains
 coarse and physical validation is pending.
+
+
+### Projected mesh visibility
+
+After the optional mesh finalizer, inspect `mesh_visibility.csv` for
+per-face depth matches, grazing views, backface matches, occlusion,
+depth conflicts, missing/mixed depth and out-of-frame counts. The
+associated `mesh_visibility_frames.csv` lists the archived frames
+actually tested. Large jobs audit a uniformly sampled subset; the
+state JSON identifies a budget-limited result. A nearer depth return
+can be a real occluder; a farther return can indicate a reconstruction
+or registration error. Inspect both rather than deleting geometry.
+These checks use the source imagery and triangle centroids, not
+independent metrology or full-face coverage, and don't yet alter the
+rescan map. The thresholds (at least 5 mm depth tolerance and 60-degree
+front incidence) are provisional pending physical calibration.

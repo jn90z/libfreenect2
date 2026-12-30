@@ -2,6 +2,7 @@
 // not a hardware recording. Units and transforms are intentionally tested
 // on two surfaces at known heights and two differently positioned views.
 #include "component_finder/open3d_fusion.h"
+#include "component_finder/mesh_visibility.h"
 #include <iostream>
 using namespace component_finder::scan;
 namespace {
@@ -97,6 +98,22 @@ int main(){
       check(insideFusionRoi(long_board,{v.x()*1000,v.y()*1000,v.z()*1000}),"tile escaped fixture");
       check(std::abs(v.z()*1000)<=5,"tile plane height");
     }
+    const auto visibility=auditMeshVisibility(long_board,camera,tiled.mesh->triangles_.size(),2,5,
+      [&](size_t i){return i?std::make_pair(fb,long_b):std::make_pair(fa,long_a);},[&](size_t i){
+        std::array<Vec3,3> points;
+        for(int j=0;j<3;++j){
+          const auto &v=tiled.mesh->vertices_.at(size_t(tiled.mesh->triangles_.at(i)[j]));
+          points[size_t(j)]={v.x()*1000,v.y()*1000,v.z()*1000};
+        }
+        return points;
+      });
+    size_t matched=0;
+    for(const auto &face:visibility.faces){
+      if(face.counts[0]||face.counts[1]||face.counts[2])++matched;
+      check(!face.counts[4],"flat plane has no depth conflict");
+    }
+    check(matched*100>=visibility.faces.size()*95,"reconstructed plane depth agreement");
+    std::cout<<"Visibility audit: "<<matched<<" of "<<visibility.faces.size()<<" plane faces depth-matched\n";
     // Check a centerline band on each side of every seam contains
     // reconstructed triangles. This is not a watertight seam guarantee.
     for(size_t i=1;i<plan.tiles.size();++i){
